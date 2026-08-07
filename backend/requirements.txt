@@ -1,0 +1,10 @@
+fastapi==0.110.0
+uvicorn==0.28.0
+celery==5.3.6
+redis==5.0.3
+psycopg2-binary==2.9.9
+sqlalchemy==2.0.28
+pydantic==2.6.4
+opencv-python-headless==4.9.0.80
+ultralytics==8.1.29
+numpy==1.26.4

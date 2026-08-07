@@ -1,0 +1,30 @@
+
+
+##get the current status of each camera
+curl -X GET "http://localhost:8000/cameras/stats" -i
+
+
+## pause a specific camera using its id
+
+curl -X POST "http://localhost:8000/pipeline/pause" \
+     -H "Content-Type: application/json" \
+     -d '{"camera_id": 2}' \
+     -i
+
+#restart a camera
+curl -X POST "http://localhost:8000/pipeline/start" \
+     -H "Content-Type: application/json" \
+     -d '{"camera_id": 1}' \
+     -i
+
+
+#stop a camera , "destination folder"}'
+curl -X POST "http://localhost:8000/pipeline/stop" \
+     -H "Content-Type: application/json" \
+     -d '{"camera_id": 1}' \
+     -i
+
+curl -X POST "http://localhost:8000/preprocess-to-mlm/transfer" \
+     -H "Content-Type: application/json" \
+     -d '{"source_folder": 1} \
+     -i

@@ -1,0 +1,15 @@
+
+# 
+/data/traffic_test.mp4
+traffic_test1
+#Replace 1000:1000 with your user's UID/GID if differentv
+sudo chown -R 1000:1000 ./data
+
+# Install acl if not present (Ubuntu/Debian)
+sudo apt-get install -y acl
+
+# Set POSIX ACLs so all future files/folders inherit full rwx permissions
+sudo setfacl -R -d -m u::rwx,g::rwx,o::rwx ./data
+sudo setfacl -R -m u::rwx,g::rwx,o::rwx ./data
+
+

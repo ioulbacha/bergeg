@@ -1,0 +1,19 @@
+FROM lscr.io/linuxserver/webtop:ubuntu-xfce
+
+# Install system dependencies for Qt5 and Python
+RUN apt-get update && apt-get install -y \
+    python3-pip \
+    python3-pyqt5 \
+    pyqt5-dev-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install labelme
+RUN pip3 install --no-cache-dir "labelme<6.0.0"
+
+# Create a desktop shortcut for ease of use
+RUN mkdir -p /config/Desktop && \
+    echo '[Desktop Entry]\nType=Application\nName=Labelme\nExec=labelme\nIcon=accessories-text-editor\nTerminal=false' > /config/Desktop/labelme.desktop && \
+    chmod +x /config/Desktop/labelme.desktop
+
+# Ensure /data exists and is universally accessible to webtop's 'abc' user
+RUN mkdir -p /data && chmod -R 777 /data

@@ -1,0 +1,129 @@
+version: "3.8"
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+    restart: always
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    restart: always
+
+  backend:
+    build: ./backend
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    restart: always
+    volumes:
+      - ./backend:/app
+      - ./data:/data
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
+      - REDIS_URL=redis://redis:6379/0
+      - YOLO_WEIGHTS_ONLY=False
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  celery_worker:
+    build: ./workers
+    # OPTIMIZATION 1: Reduced concurrency to 4 (matches 4 streams) + memory leak safeguard
+    command: celery -A tasks worker --loglevel=info -c 4 --max-tasks-per-child=50
+    # OPTIMIZATION 2: Prevent shared memory bus errors during PyTorch image tensor loading
+    shm_size: '4gb'
+    # OPTIMIZATION 3: Pass GPU to worker (Uncomment if using NVIDIA GPU on Docker Desktop/Linux)
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    volumes:
+      - ./workers:/app
+      - ./backend:/app/backend
+      - ./data:/data
+      - ./models:/app/models
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
+      - REDIS_URL=redis://redis:6379/0
+      - PYTHONPATH=/app:/app/backend
+      - YOLO_WEIGHTS_ONLY=False
+      - SEGFORMER_MODELS_ROOT=/app/models/SegFormer
+      - YOLO_MODELS_ROOT=/app/models/YOLO
+      - MODELS_ROOT=/app/models
+      # OPTIMIZATION 4: CPU & PyTorch Threading Management
+      - OMP_NUM_THREADS=2
+      - MKL_NUM_THREADS=2
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  flower:
+    build: ./workers
+    command: celery -A tasks flower --port=5555
+    volumes:
+      - ./workers:/app
+      - ./backend:/app/backend
+    ports:
+      - "5555:5555"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - PYTHONPATH=/app:/app/backend
+    depends_on:
+      - redis
+      - celery_worker
+
+  frontend:
+    build: ./frontend
+    command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0 --browser.gatherUsageStats=false --server.enableCORS=false --server.enableXsrfProtection=false
+    restart: always
+    volumes:
+      - ./frontend:/app
+      - ./data:/data
+    ports:
+      - "8501:8501"
+    environment:
+      - BACKEND_API_URL=http://backend:8000
+    depends_on:
+      - backend
+
+  labelme_workspace:
+    build:
+      context: .
+      dockerfile: Dockerfile.labelme
+    container_name: smart_mobility_labelme
+    ports:
+      - "8080:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    restart: always
+
+volumes:
+  postgres_data:
+  shared_data:

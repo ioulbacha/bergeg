@@ -1,0 +1,32 @@
+###connect to github
+ssh-keygen -t ed25519 -C "i.oulbacha.phd@gmail.com"
+
+cat ~/.ssh/id_ed25519.pub
+
+# Initialize repository (if not already done)
+git init
+
+# Set default branch to main
+git branch -M main
+
+# Configure your Git identity (if not configured yet)
+git config user.name "Your Name"
+git config user.email "your_email@example.com"
+
+# Stage files
+git add .
+
+# Check staged files to verify heavy model weights aren't staged
+git status
+
+# Create the initial commit
+git commit -m "feat: complete end-to-end smart mobility pipeline with SegFormer and  YOLO fallback"
+
+git remote add origin https://github.com/ioulbacha/bergeg.git
+git branch -M main
+git push -u origin main
+
+
+git status
+git branch -a
+git remote -v

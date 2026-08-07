@@ -1,0 +1,8 @@
+docker compose down -v --remove-orphans
+docker system prune -f
+cd data
+rm -rf labelme/* masked/* raw/* results/* mapping/*
+
+docker compose up -d
+cd ..
+rm -rf labelme/* masked/* raw/* results/* mapping/*

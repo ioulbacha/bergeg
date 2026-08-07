@@ -1,0 +1,13 @@
+{
+    "timestamp": "2026-07-25_17-44-03",
+    "camera_id": "camera_3",
+    "device": "cuda",
+    "epochs": 10,
+    "learning_rate": 0.0001,
+    "final_average_loss": 0.1085,
+    "saved_path": "/workspace/models/SegFormer/camera_3/2026-07-25_17-44-03",
+    "model_files": [
+        "config.json",
+        "model.safetensors"
+    ]
+}

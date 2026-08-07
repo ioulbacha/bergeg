@@ -1,0 +1,25 @@
+# Environment & Secrets
+.env
+*.env
+
+# Python & Virtual Envs
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Heavy Media & Model Weights (Keep directories clean)
+data/*.mp4
+data/raw/*
+data/masked/*
+data/results/*
+models/SegFormer/*/*.bin
+models/SegFormer/*/*.safetensors
+*.pt
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
+*.zip
+data.zip
