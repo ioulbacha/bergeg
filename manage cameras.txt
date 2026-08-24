@@ -8,7 +8,7 @@ curl -X GET "http://localhost:8000/cameras/stats" -i
 
 curl -X POST "http://localhost:8000/pipeline/pause" \
      -H "Content-Type: application/json" \
-     -d '{"camera_id": 2}' \
+     -d '{"camera_id": 16}' \
      -i
 
 #restart a camera
@@ -21,7 +21,7 @@ curl -X POST "http://localhost:8000/pipeline/start" \
 #stop a camera , "destination folder"}'
 curl -X POST "http://localhost:8000/pipeline/stop" \
      -H "Content-Type: application/json" \
-     -d '{"camera_id": 1}' \
+     -d '{"camera_id": 17}' \
      -i
 
 curl -X POST "http://localhost:8000/preprocess-to-mlm/transfer" \

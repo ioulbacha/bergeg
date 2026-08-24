@@ -4,7 +4,12 @@ import time
 import datetime
 import json
 import cv2
-
+os.environ["YOLO_AUTOINSTALL"] = "False"
+from pipeline.scraper import ImageScraper
+from pipeline.preprocessor import MaskApplicator
+from pipeline.detector import YOLODetector
+from pipeline.visualizer  import Visualizer
+import json
 # --- FIX FOR PYTORCH 2.6+ WEIGHTS_ONLY PICKLE ERROR ---
 import torch
 try:
@@ -76,9 +81,7 @@ class Camera(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 # 2. Import Pipeline Components safely
-from pipeline.scraper import ImageScraper
-from pipeline.preprocessor import MaskApplicator
-from pipeline.detector import YOLODetector
+
 
 # 3. Initialize Celery App
 celery_app = Celery('tasks', broker=os.getenv("REDIS_URL", "redis://redis:6379/0"))
@@ -314,98 +317,168 @@ def manage_video_pipeline(self, camera_id: int, action: str):
 #         # Processing Interval Delay
 #         time.sleep(10)
 
+
+
+def aggregate_mapping_data(mapping_file_path: str, min_duration_seconds: float = 0.0, min_frame_count: int = 1) -> tuple:
+    if not os.path.exists(mapping_file_path):
+        return set(), {}
+
+    try:
+        with open(mapping_file_path, "r") as f:
+            mapping_data = json.load(f)
+    except Exception:
+        return set(), {}
+
+    aggregated_stats = {}
+
+    for frame_uid, frame_meta in mapping_data.items():
+        for det in frame_meta.get("detections", []):
+            tid = det.get("track_id")
+            if tid is None:
+                continue
+
+            # Ensure track_id is integer
+            tid = int(tid)
+            duration = float(det.get("duration_seconds", 0.0))
+
+            if tid not in aggregated_stats:
+                aggregated_stats[tid] = {
+                    "frame_count": 0,
+                    "max_duration": 0.0,
+                    "class": det.get("class", "vehicle")
+                }
+
+            aggregated_stats[tid]["frame_count"] += 1
+            if duration > aggregated_stats[tid]["max_duration"]:
+                aggregated_stats[tid]["max_duration"] = duration
+
+    valid_track_ids = {
+        tid for tid, stats in aggregated_stats.items()
+        if stats["max_duration"] >= min_duration_seconds and stats["frame_count"] >= min_frame_count
+    }
+
+    filtered_stats = {tid: stats for tid, stats in aggregated_stats.items() if tid in valid_track_ids}
+
+    return valid_track_ids, filtered_stats
+
 @celery_app.task(bind=True)
 def process_video_stream(self, camera_id: int, url: str):
     initialize_storage()
 
-    # Pre-create output directories for this camera ONCE at task start
     camera_raw_dir = os.path.join(RAW_DIR, f"camera_{camera_id}")
     camera_masked_dir = os.path.join(MASKED_DIR, f"camera_{camera_id}")
     camera_results_dir = os.path.join(RESULTS_DIR, f"camera_{camera_id}")
     camera_mapping_dir = os.path.join(MAPPING_DIR, f"camera_{camera_id}")
-    
-    # Model directories (SegFormer & YOLO)
-    camera_segformer_dir = os.path.join(SEGFORMER_MODELS_DIR, f"camera_{camera_id}")
-    camera_yolo_dir = os.path.join(YOLO_MODELS_DIR, f"camera_{camera_id}")
+    camera_vis_dir = os.path.join(DATA_ROOT, "visualisation", f"camera_{camera_id}")
 
     make_dir_accessible(camera_raw_dir)
     make_dir_accessible(camera_masked_dir)
     make_dir_accessible(camera_results_dir)
     make_dir_accessible(camera_mapping_dir)
-    make_dir_accessible(camera_segformer_dir)
-    make_dir_accessible(camera_yolo_dir)
+    make_dir_accessible(camera_vis_dir)
 
-    # Initialize handlers (Pass camera_id so detector locates custom weights if present)
     scraper = ImageScraper(url)
     preprocessor = MaskApplicator(camera_id)
     detector = YOLODetector(camera_id)
+# In tasks.py:
+    visualizer = Visualizer(camera_id, data_root=DATA_ROOT)
+    vehicle_tracker_history = {}
 
     print(f"[Pipeline Initialized] Started stream monitor for Camera ID: {camera_id}")
 
     while True:
-        # Create a fresh DB session for state checking & telemetry
         db = SessionLocal()
         try:
             camera = db.query(Camera).filter(Camera.id == camera_id).first()
 
-            # Guard 1: Camera removed from Database
             if not camera or camera.status == "stopped":
-                print(f"[Pipeline Terminated] Camera ID {camera_id} stopping task.")
-                scraper.close()  # <-- Clean up browser instance
+                scraper.close()
                 break
 
             if camera.status == "paused":
                 time.sleep(5)
                 continue
 
-            # --- ACTIVE PROCESSING LOGIC ---
             if camera.status == "active":
                 start_time = time.time()
+                current_dt = datetime.datetime.now()
 
                 frame = scraper.fetch_frame()
                 if frame is not None:
-                    # 1. Pipeline Execution Stages
+                    # 1. Masking
+                    binary_mask = preprocessor.generate_mask(frame)
                     masked = preprocessor.apply_mask(frame)
-                    detections = detector.detect_vehicles(masked)
 
-                    # 2. Build Structural Storage Entities
-                    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                    frame_uid = f"cam_{camera_id}_{timestamp}"
+                    # 2. Detector + Tracking
+                    detections = detector.detect_and_track_vehicles(frame, binary_parking_mask=binary_mask)
+
+                    # 3. Track History & Duration Update
+                    current_track_ids = set()
+                    for det in detections.get("boxes", []):
+                        tid = det.get("track_id")
+                        if tid is not None:
+                            current_track_ids.add(tid)
+                            if tid not in vehicle_tracker_history:
+                                vehicle_tracker_history[tid] = current_dt.timestamp()
+
+                            det["duration_seconds"] = round(current_dt.timestamp() - vehicle_tracker_history[tid], 2)
+
+                    # Cleanup lost tracks
+                    inactive_ids = set(vehicle_tracker_history.keys()) - current_track_ids
+                    for tid in inactive_ids:
+                        del vehicle_tracker_history[tid]
+
+                    # 4. Save Image & Update JSON Registry
+                    timestamp_str = current_dt.strftime("%Y%m%d_%H%M%S_%f")
+                    frame_uid = f"cam_{camera_id}_{timestamp_str}"
 
                     raw_path = os.path.join(camera_raw_dir, f"{frame_uid}_raw.jpg")
                     masked_path = os.path.join(camera_masked_dir, f"{frame_uid}_masked.jpg")
                     result_path = os.path.join(camera_results_dir, f"{frame_uid}_results.jpg")
                     mapping_path = os.path.join(camera_mapping_dir, f"{camera.id}_mapping.json")
 
-                    # Annotate objects detected on a separate image array copy
-                    annotated_frame = draw_bounding_boxes(masked, detections.get("boxes", []))
-
-                    # 3. Persist Image Entities onto Disk
                     cv2.imwrite(raw_path, frame)
                     cv2.imwrite(masked_path, masked)
-                    cv2.imwrite(result_path, annotated_frame)
 
-                    for p in [raw_path, masked_path, result_path]:
-                        try:
-                            os.chmod(p, 0o666)
-                        except Exception:
-                            pass
-
-                    # 4. Map references to the master JSON Root index
                     meta_payload = {
                         "camera_id": camera_id,
-                        "timestamp": datetime.datetime.now().isoformat(),
+                        "timestamp": current_dt.isoformat(),
                         "vehicle_count": detections.get("vehicle_count", 0),
                         "file_paths": {
                             "raw": os.path.relpath(raw_path, DATA_ROOT),
-                            "masked": os.path.relpath(masked_path, DATA_ROOT),
-                            "results": os.path.relpath(result_path, DATA_ROOT)
+                            "masked": os.path.relpath(masked_path, DATA_ROOT)
                         },
                         "detections": detections.get("boxes", [])
                     }
                     append_to_mapping_registry(frame_uid, meta_payload, mapping_file_path=mapping_path)
 
-                    # 5. Database Telemetry Update
+                    # 5. VISUALISATION STEP (Filtering based on Mapping Registry)
+                    # Minimum presence criteria: 10.0 seconds stay duration & at least 2 frames
+                    valid_track_ids, aggregated_stats = aggregate_mapping_data(
+                        mapping_path, 
+                        min_duration_seconds=10.0, 
+                        min_frame_count=2
+                    )
+
+                    # Keep only consistent detections for this frame
+                    filtered_detections = [
+                        det for det in detections.get("boxes", [])
+                        if det.get("track_id") in valid_track_ids
+                    ]
+
+                    # Generate the 3 visualization artifacts
+                    vis_paths = visualizer.generate_all_visualizations(
+                        frame_uid=frame_uid,
+                        raw_frame=masked,
+                        filtered_detections=filtered_detections,
+                        aggregated_vehicles=aggregated_stats
+                    )
+
+                    # Update mapping JSON with visualization file paths
+                    meta_payload["file_paths"].update(vis_paths)
+                    meta_payload["vehicle_count_filtered"] = len(filtered_detections)
+                    append_to_mapping_registry(frame_uid, meta_payload, mapping_file_path=mapping_path)
+
                     elapsed_hours = (time.time() - start_time) / 3600.0
                     camera.hours_recorded += elapsed_hours
                     db.commit()
@@ -414,9 +487,8 @@ def process_video_stream(self, camera_id: int, url: str):
             print(f"[Pipeline Error] Exception in loop for Camera {camera_id}: {err}")
             db.rollback()
         finally:
-            db.close()  # Always release DB connection before sleeping
+            db.close()
 
-        # Processing Interval Delay
         time.sleep(60)
 @celery_app.task(name="tasks.compile_pipeline_video")
 def compile_pipeline_video(camera_id: str, fps: int = 5):

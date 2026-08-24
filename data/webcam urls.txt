@@ -1,5 +1,0 @@
-
-#
-https://cams.its-viennaregion.at/itswebcamviewer/SingleScreen.aspx?camname=itscam49&noITS=true
-https://cams.its-viennaregion.at/itswebcamviewer/SingleScreen.aspx?camname=itscam63&noITS=true
-https://cams.its-viennaregion.at/itswebcamviewer/SingleScreen.aspx?camname=itscam58&noITS=true

@@ -3,8 +3,46 @@ import cv2
 import logging
 import numpy as np
 import torch
+import sys
+import types
 from pathlib import Path
-from transformers import SegformerForSemanticSegmentation
+
+# 1. Intercept MultiScaleDeformableAttention BEFORE mask2former gets imported.
+# Mask2Former's ms_deform_attn_func.py throws a ModuleNotFoundError if this C++ extension isn't found.
+try:
+    import MultiScaleDeformableAttention
+except ImportError:
+    # Pure PyTorch implementation fallback for CPU evaluation
+    def ms_deform_attn_core_pytorch(value, spatial_shapes, level_start_index, sampling_locations, attention_weights, im2col_step):
+        N_, S_, M_, D_ = value.shape
+        _, Lq_, M_, L_, P_, _ = sampling_locations.shape
+        value_list = value.split([H_ * W_ for H_, W_ in spatial_shapes], dim=1)
+        sampling_grids = 2 * sampling_locations - 1
+        output = []
+        for lid_, (H_, W_) in enumerate(spatial_shapes):
+            value_l_ = value_list[lid_].flatten(2).transpose(1, 2).reshape(N_ * M_, D_, H_, W_)
+            sampling_grid_l_ = sampling_grids[:, :, :, lid_].transpose(1, 2).flatten(0, 1)
+            sampling_value_l_ = torch.nn.functional.grid_sample(
+                value_l_, sampling_grid_l_, mode='bilinear', padding_mode='zeros', align_corners=False
+            )
+            output.append(sampling_value_l_)
+        attn_weights = attention_weights.transpose(1, 2).reshape(N_ * M_, 1, Lq_, L_ * P_)
+        output = torch.stack(output, dim=-2).flatten(-2)
+        output = (output * attn_weights).sum(-1).view(N_, M_ * D_, Lq_).transpose(1, 2)
+        return output
+
+    # Build a stub module with real PyTorch functions rather than MagicMock
+    msda_module = types.ModuleType("MultiScaleDeformableAttention")
+    msda_module.ms_deform_attn_forward = ms_deform_attn_core_pytorch
+    msda_module.ms_deform_attn_backward = lambda *args: None
+    sys.modules["MultiScaleDeformableAttention"] = msda_module
+
+from detectron2.config import get_cfg
+from detectron2.engine import DefaultPredictor
+from detectron2.projects.deeplab import add_deeplab_config
+
+# 2. Now safe to import mask2former
+from mask2former.config import add_maskformer2_config
 
 # Configure logger for MaskApplicator
 logger = logging.getLogger("MaskApplicator")
@@ -20,40 +58,56 @@ class MaskApplicator:
     def __init__(self, camera_id: int = None, model_path: str = None, device: str = None):
         self.camera_id = camera_id
         
-        # 1. Resolve potential root candidate directories inside containers/workspace
+        # 1. Resolve candidate root directories
         file_dir = Path(__file__).resolve().parent  # pipeline/ directory
         project_root = file_dir.parent             # /app or /root/yolo-smart-mobility
 
-        candidate_roots = [
-            os.getenv("SEGFORMER_MODELS_ROOT"),
-            str(project_root / "models"),
-            str(project_root / "models" / "SegFormer"),
-            "/app/models",
-            "/app/models/SegFormer",
-            "/root/yolo-smart-mobility/models",
-            "/root/yolo-smart-mobility/models/SegFormer",
+        raw_candidate_roots = [
+            os.getenv("MASK2FORMER_MODELS_ROOT"),
+            str(project_root / "models" / "Mask2Former"),
+            "/app/models/Mask2Former",
         ]
         
-        # Filter out None or empty paths
-        candidate_roots = [os.path.abspath(os.path.expanduser(p)) for p in candidate_roots if p]
+        # Filter out None/empty and preserve deduplicated paths
+        candidate_roots = []
+        for p in raw_candidate_roots:
+            if p:
+                abs_p = os.path.abspath(os.path.expanduser(p))
+                if abs_p not in candidate_roots:
+                    candidate_roots.append(abs_p)
 
+        # Helper function to check and return existing config path (.yaml or .yml)
+        def get_config_path(path: str) -> str | None:
+            if not path or not os.path.isdir(path):
+                return None
+            for ext in ["config.yaml", "config.yml"]:
+                config_candidate = os.path.join(path, ext)
+                if os.path.exists(config_candidate):
+                    return config_candidate
+            return None
+
+        # Validation function verifying mask2former.pth and (config.yaml OR config.yml)
         def is_valid_model_dir(path: str) -> bool:
-            if not path:
+            if not path or not os.path.isdir(path):
                 return False
-            config_file = os.path.join(path, "config.json")
-            return os.path.exists(config_file)
+            config_file = get_config_path(path)
+            weights_file = os.path.join(path, "mask2former.pth")
+            return (config_file is not None) and os.path.exists(weights_file)
 
         selected_model_path = None
         selection_reason = ""
 
-        # 2. If an explicit model_path was passed into __init__
+        # 2. Explicit model_path provided
         if model_path:
             abs_custom = os.path.abspath(os.path.expanduser(model_path))
             if is_valid_model_dir(abs_custom):
                 selected_model_path = abs_custom
-                selection_reason = f"Explicitly provided model_path parameter"
+                selection_reason = "Explicitly provided model_path parameter"
             else:
-                logger.warning(f"Provided model_path '{abs_custom}' does not contain 'config.json'.")
+                logger.warning(
+                    f"Provided model_path '{abs_custom}' does not contain both 'mask2former.pth' "
+                    f"and 'config.yaml'/'config.yml'."
+                )
 
         # 3. Check for camera-specific model first across candidate roots
         if not selected_model_path and camera_id is not None:
@@ -73,11 +127,11 @@ class MaskApplicator:
                     selection_reason = f"Fallback default model (camera_{camera_id} model not found)"
                     break
 
-        # 5. Fail gracefully if config.json was not found in any path
+        # 5. Error out if valid Mask2Former files were not found
         if not selected_model_path:
             searched_paths = "\n - ".join(candidate_roots)
             error_msg = (
-                f"Cannot find 'config.json' for camera_id={camera_id}.\n"
+                f"Cannot find 'mask2former.pth' and 'config.yaml'/'config.yml' for camera_id={camera_id}.\n"
                 f"Searched across candidate root directories:\n - {searched_paths}"
             )
             logger.error(error_msg)
@@ -86,51 +140,75 @@ class MaskApplicator:
         self.model_path = selected_model_path
 
         # 6. Device setup
-        self.device = torch.device(
-            device if device else ("cuda" if torch.cuda.is_available() else "cpu")
-        )
+        self.device_str = device if device else ("cuda" if torch.cuda.is_available() else "cpu")
 
         # Explicit Initialization Log
         logger.info(
             f"Active Model Loaded | Path: '{self.model_path}' | "
-            f"Camera ID: {self.camera_id} | Reason: {selection_reason} | Device: {self.device}"
+            f"Camera ID: {self.camera_id} | Reason: {selection_reason} | Device: {self.device_str}"
         )
 
-        self.model = SegformerForSemanticSegmentation.from_pretrained(
-            self.model_path,
-            local_files_only=True
-        )
-        self.model.to(self.device)
-        self.model.eval()
+        # 7. Load Detectron2 Mask2Former Predictor
+        cfg = get_cfg()
+        add_deeplab_config(cfg)
+        add_maskformer2_config(cfg)
+        
+        cfg.set_new_allowed(True)
 
-        self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-        self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        config_file_path = get_config_path(self.model_path)
+        weights_file_path = os.path.join(self.model_path, "mask2former.pth")
+
+        cfg.merge_from_file(config_file_path)
+        cfg.MODEL.WEIGHTS = weights_file_path
+        cfg.MODEL.DEVICE = self.device_str
+
+        self.predictor = DefaultPredictor(cfg)
 
     def generate_mask(self, frame: np.ndarray) -> np.ndarray:
-        # Log active model path during execution cycle
-        logger.debug(f"Generating mask using model at: '{self.model_path}' for Camera ID: {self.camera_id}")
+            outputs = self.predictor(frame)
 
-        orig_h, orig_w, _ = frame.shape
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        resized_frame = cv2.resize(rgb_frame, (512, 512), interpolation=cv2.INTER_LINEAR)
+            if "sem_seg" in outputs:
+                sem_seg_tensor = outputs["sem_seg"]  # Shape: (NUM_CLASSES, H, W)
+                pred_classes = sem_seg_tensor.argmax(dim=0).cpu().numpy()
 
-        norm_img = (resized_frame.astype(np.float32) / 255.0 - self.mean) / self.std
-        input_tensor = torch.tensor(norm_img, dtype=torch.float32).permute(2, 0, 1).unsqueeze(0).to(self.device)
+                unique_classes, counts = np.unique(pred_classes, return_counts=True)
+                logger.info(f"[MaskApplicator Debug] Predicted class pixel counts: {dict(zip(unique_classes.tolist(), counts.tolist()))}")
 
-        with torch.no_grad():
-            outputs = self.model(pixel_values=input_tensor)
-            logits = outputs.logits
-            upsampled_logits = torch.nn.functional.interpolate(
-                logits, size=(orig_h, orig_w), mode="bilinear", align_corners=False
-            )
-            pred_mask = torch.argmax(upsampled_logits, dim=1).squeeze(0).cpu().numpy()
+                # Assuming Class 0 represents vehicles (as confirmed by your current output)
+                VEHICLE_CLASS_ID = 0
+                
+                # Mask = 255 for vehicles, 0 for background (roads, buildings, etc.)
+                vehicle_mask = (pred_classes == VEHICLE_CLASS_ID).astype(np.uint8) * 255
 
-        binary_mask = (pred_mask > 0).astype(np.uint8) * 255
-        return binary_mask
+            elif "instances" in outputs:
+                instances = outputs["instances"].to("cpu")
+                if len(instances) > 0 and instances.has("pred_masks"):
+                    # Combine all detected vehicle instance masks
+                    combined_mask = instances.pred_masks.any(dim=0).numpy()
+                    vehicle_mask = combined_mask.astype(np.uint8) * 255
+                else:
+                    vehicle_mask = np.zeros((frame.shape[0], frame.shape[1]), dtype=np.uint8)
+            else:
+                vehicle_mask = np.zeros((frame.shape[0], frame.shape[1]), dtype=np.uint8)
+
+            return vehicle_mask
 
     def apply_mask(self, frame: np.ndarray) -> np.ndarray:
-        # Per-execution path log
-        logger.info(f"[MaskApplicator] Applying mask to frame | Active Model Path: '{self.model_path}'")
+        logger.info(f"[MaskApplicator] Applying non-vehicle overlay to frame | Active Model Path: '{self.model_path}'")
         
-        binary_mask = self.generate_mask(frame)
-        return cv2.bitwise_and(frame, frame, mask=binary_mask)
+        # vehicle_mask is 255 at vehicle locations, 0 elsewhere
+        vehicle_mask = self.generate_mask(frame)
+        
+        # Invert: 255 for roads/buildings/background, 0 for vehicles
+        background_mask = cv2.bitwise_not(vehicle_mask)
+        
+        # Create overlay base
+        overlay = frame.copy()
+        
+        # Apply red color [BGR: 0, 0, 255] only to roads, buildings, and background
+        overlay[background_mask > 0] = [0, 0, 255] 
+        
+        # Blend original frame (60%) with overlay (40%) for a light red tint
+        masked_frame = cv2.addWeighted(frame, 0.6, overlay, 0.4, 0)
+        
+        return masked_frame

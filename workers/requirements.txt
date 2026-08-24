@@ -19,3 +19,5 @@ torchvision>=0.21.0
 selenium
 requests
 webdriver-manager
+timm
+lapx>=0.5.2
