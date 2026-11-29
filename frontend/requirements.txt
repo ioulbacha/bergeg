@@ -1,5 +1,0 @@
-streamlit==1.32.2
-requests==2.31.0
-pandas==2.2.1
-streamlit-image-annotation>=0.0.5
-fpdf2==2.5.6

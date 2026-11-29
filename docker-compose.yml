@@ -35,6 +35,15 @@ services:
       - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
       - REDIS_URL=redis://redis:6379/0
       - YOLO_WEIGHTS_ONLY=False
+      - AUTH_SECRET=${AUTH_SECRET}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_TLS=${SMTP_TLS:-true}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173}
+      - OTP_TTL_MINUTES=${OTP_TTL_MINUTES:-10}
     depends_on:
       db:
         condition: service_healthy
@@ -44,7 +53,7 @@ services:
   celery_worker:
     build: ./workers
     # OPTIMIZATION 1: Reduced concurrency to 4 (matches 4 streams) + memory leak safeguard
-    command: celery -A tasks worker --loglevel=info -c 25 --max-tasks-per-child=50
+    command: celery -A tasks worker --loglevel=info -c 10 --max-tasks-per-child=50
     # OPTIMIZATION 2: Prevent shared memory bus errors during PyTorch image tensor loading
     shm_size: '4gb'
     # OPTIMIZATION 3: Pass GPU to worker (Uncomment if using NVIDIA GPU on Docker Desktop/Linux)
@@ -61,6 +70,7 @@ services:
       - ./data:/data
       - ./models:/app/models
     environment:
+      - SCRAPE_INTERVAL_SECONDS=60
       - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
       - REDIS_URL=redis://redis:6379/0
       - PYTHONPATH=/app:/app/backend
@@ -95,15 +105,14 @@ services:
 
   frontend:
     build: ./frontend
-    command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0 --browser.gatherUsageStats=false --server.enableCORS=false --server.enableXsrfProtection=false
     restart: always
     volumes:
       - ./frontend:/app
-      - ./data:/data
+      - frontend_node_modules:/app/node_modules
     ports:
-      - "8501:8501"
+      - "5173:5173"
     environment:
-      - BACKEND_API_URL=http://backend:8000
+      - VITE_BACKEND_URL=http://localhost:8000
     depends_on:
       - backend
 
@@ -111,7 +120,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.labelme
-    container_name: smart_mobility_labelme
     ports:
       - "8080:3000"
     volumes:
@@ -125,3 +133,4 @@ services:
 volumes:
   postgres_data:
   shared_data:
+  frontend_node_modules:

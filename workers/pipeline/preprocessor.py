@@ -1,6 +1,7 @@
 import os
 import cv2
 import logging
+from collections import deque
 import numpy as np
 import torch
 import sys
@@ -193,11 +194,11 @@ class MaskApplicator:
 
             return vehicle_mask
 
-    def apply_mask(self, frame: np.ndarray) -> np.ndarray:
+    def apply_mask(self, frame: np.ndarray, vehicle_mask: np.ndarray = None) -> np.ndarray:
         logger.info(f"[MaskApplicator] Applying non-vehicle overlay to frame | Active Model Path: '{self.model_path}'")
         
         # vehicle_mask is 255 at vehicle locations, 0 elsewhere
-        vehicle_mask = self.generate_mask(frame)
+        vehicle_mask = vehicle_mask if vehicle_mask is not None else self.generate_mask(frame)
         
         # Invert: 255 for roads/buildings/background, 0 for vehicles
         background_mask = cv2.bitwise_not(vehicle_mask)
@@ -212,3 +213,26 @@ class MaskApplicator:
         masked_frame = cv2.addWeighted(frame, 0.6, overlay, 0.4, 0)
         
         return masked_frame
+
+
+class TemporalMaskAverager:
+    """Keeps vehicle pixels that recur through a recent capture interval."""
+    def __init__(self):
+        self._masks = deque()
+        self._shape = None
+
+    def update(self, vehicle_mask: np.ndarray, window_frames: int, presence_ratio: float) -> np.ndarray:
+        if self._shape != vehicle_mask.shape:
+            self._masks.clear()
+            self._shape = vehicle_mask.shape
+        while len(self._masks) >= window_frames:
+            self._masks.popleft()
+        self._masks.append((vehicle_mask > 0).astype(np.float32))
+        average = np.mean(np.stack(self._masks, axis=0), axis=0)
+        stable = (average >= presence_ratio) & (vehicle_mask > 0)
+        return stable.astype(np.uint8) * 255
+
+    @staticmethod
+    def apply(frame: np.ndarray, stable_mask: np.ndarray) -> np.ndarray:
+        """Return a detector-safe final mask: stable pixels, black elsewhere."""
+        return cv2.bitwise_and(frame, frame, mask=stable_mask)

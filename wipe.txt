@@ -7,3 +7,9 @@ cd ..
 docker compose up -d
 cd ..
 rm -rf labelme/* masked/* raw/* results/* mapping/*
+cd ~/bergeg
+find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' -not -path './venv*' -not -path './__pycache__*' -not -path './data*' -not -path './models*' | sort
+
+labelme /data/labelme/camera_1/images
+
+MSYS_NO_PATHCONV=1 docker compose exec -u 0 labelme_workspace chmod -R 777 /data/labelme

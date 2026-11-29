@@ -29,7 +29,7 @@ class Visualizer:
                 continue
 
             x1, y1, x2, y2 = map(int, box)
-            track_id = det.get("track_id", "N/A")
+            track_id = det.get("visit_id") or det.get("track_id")
             cls_name = det.get("class", "vehicle")
             conf = det.get("confidence", 0.0)
             duration = det.get("duration_seconds", 0.0)
@@ -37,7 +37,7 @@ class Visualizer:
             # Green Bounding Box
             cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 2)
 
-            lbl_id = f"ID: {track_id} | {cls_name}"
+            lbl_id = f"ID: {track_id} | {cls_name}" if track_id is not None else f"Untracked | {cls_name}"
             lbl_conf = f"Conf: {conf:.2f}"
             lbl_dur = f"Stay: {duration:.1f}s"
 
@@ -117,16 +117,16 @@ class Visualizer:
             return
 
         fig, ax = plt.subplots(figsize=(9, 5))
-        for tid, data in aggregated_vehicles.items():
+        for ordinal, (tid, data) in enumerate(aggregated_vehicles.items(), start=1):
             ax.scatter(
-                int(tid), 
+                ordinal,
                 float(data["max_duration"]), 
                 s=max(int(data["frame_count"]) * 15, 40), 
                 alpha=0.65, 
                 edgecolors='black'
             )
 
-        ax.set_xlabel('Vehicle Track ID', fontsize=11, fontweight='bold')
+        ax.set_xlabel('Vehicle visit (ordinal)', fontsize=11, fontweight='bold')
         ax.set_ylabel('Max Stay Duration (seconds)', fontsize=11, fontweight='bold')
         ax.set_title(f'Cumulative Tracking Metrics - Camera {self.camera_id}', fontsize=13, fontweight='bold')
         ax.grid(True, linestyle='--', alpha=0.5)

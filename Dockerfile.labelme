@@ -1,14 +1,32 @@
 FROM lscr.io/linuxserver/webtop:ubuntu-xfce
 
-# Install system dependencies for Qt5 and Python
+# Install Python and the libraries needed by the Qt desktop application.
 RUN apt-get update && apt-get install -y \
     python3-pip \
-    python3-pyqt5 \
-    pyqt5-dev-tools \
+    libegl1 \
+    libgl1 \
+    libxcb-cursor0 \
+    libxcb-icccm4 \
+    libxcb-keysyms1 \
+    libxcb-image0 \
+    libxcb-shape0 \
+    libxcb-randr0 \
+    libxcb-render-util0 \
+    libxkbcommon-x11-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install labelme
-RUN pip3 install --no-cache-dir "labelme<6.0.0"
+# Current webtop images ship Python 3.14. LabelMe 5.x is not compatible with
+# it, so install the supported Qt6/PySide6 release line instead.  pip evaluates
+# some dependency markers against the WSL kernel release; normalise that value
+# only during Python startup because WSL's suffix is not a PEP 440 version.
+ENV PYTHONPATH=/opt/python-fixes
+RUN mkdir -p /opt/python-fixes && \
+    printf '%s\n' \
+      'import platform' \
+      '_release = platform.release' \
+      'platform.release = lambda: _release().split("-")[0]' \
+      > /opt/python-fixes/sitecustomize.py && \
+    pip3 install --no-cache-dir "labelme>=7,<8"
 
 # Create a desktop shortcut for ease of use
 RUN mkdir -p /config/Desktop && \

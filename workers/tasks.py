@@ -1,67 +1,63 @@
+import datetime
+import json
 import os
 import sys
 import time
-import datetime
-import json
 import cv2
+import numpy as np
+import redis
+
 os.environ["YOLO_AUTOINSTALL"] = "False"
-from pipeline.scraper import ImageScraper
-from pipeline.preprocessor import MaskApplicator
-from pipeline.detector import YOLODetector
-from pipeline.visualizer  import Visualizer
-import json
+SCRAPE_INTERVAL_SECONDS = max(1, int(os.getenv("SCRAPE_INTERVAL_SECONDS", "60")))
 # --- FIX FOR PYTORCH 2.6+ WEIGHTS_ONLY PICKLE ERROR ---
-import torch
-try:
-    import ultralytics.nn.tasks
-    torch.serialization.add_safe_globals([ultralytics.nn.tasks.DetectionModel])
-except ImportError:
-    pass
 import torch
 import torch.nn as nn
 
-# Allow PyTorch to safely unpickle Sequential modules in PyTorch 2.6+
+try:
+    import ultralytics.nn.tasks
+
+    if hasattr(torch.serialization, "add_safe_globals"):
+        torch.serialization.add_safe_globals([ultralytics.nn.tasks.DetectionModel])
+except ImportError:
+    pass
+
 if hasattr(torch.serialization, "add_safe_globals"):
     torch.serialization.add_safe_globals([nn.Sequential])
 # ------------------------------------------------------
 
 from celery import Celery
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, DateTime, Float, Integer, String, create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
+from pipeline.detector import YOLODetector
+from pipeline.preprocessor import MaskApplicator, TemporalMaskAverager
+from pipeline.scraper import ImageScraper
+from pipeline.visualizer import Visualizer
 
-##
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Check all possible locations where backend/ database.py might be
 possible_backend_paths = [
-    os.path.join(BASE_DIR, "backend"),          # If backend is copied inside workers
-    os.path.join(BASE_DIR, "..", "backend"),    # If running locally or from root
-    "/app/backend",                             # Standard Docker mount path
-    "/backend",                                 # Alternative Docker mount path
+    os.path.join(BASE_DIR, "backend"),
+    os.path.join(BASE_DIR, "..", "backend"),
+    "/app/backend",
+    "/backend",
 ]
 
 for path in possible_backend_paths:
     if os.path.exists(path) and path not in sys.path:
         sys.path.insert(0, path)
 
-# NOW your existing import will work cleanly!
-from database import SessionLocal
-from models import Camera
-
-# Now import safely
-from database import SessionLocal
-from models import Camera
-###-------
-# 1. Self-contained Database Config (No imports required)
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://smart_mobility_user:secure_password_123@db:5432/smart_mobility_db")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://smart_mobility_user:secure_password_123@db:5432/smart_mobility_db",
+)
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
-####
+
 def make_dir_accessible(path):
-    """Creates directory if it doesn't exist and opens permissions so other containers (e.g. Labelme) can write to it."""
+    """Creates directory if it doesn't exist and opens permissions for shared containers."""
     os.makedirs(path, exist_ok=True)
     try:
         os.chmod(path, 0o777)
@@ -69,8 +65,62 @@ def make_dir_accessible(path):
         print(f"[Warning] Could not set 777 permissions on {path}: {e}")
 
 
-DATA_DIR = "/data"
-MAPPING_FILE = os.path.join(DATA_DIR, "metadata_mappings.json")
+DATA_ROOT = "/data"
+DATA_DIR = DATA_ROOT
+RAW_DIR = os.path.join(DATA_ROOT, "raw")
+MASKED_DIR = os.path.join(DATA_ROOT, "masked")
+AVERAGED_DIR = os.path.join(DATA_ROOT, "averaged")
+RESULTS_DIR = os.path.join(DATA_ROOT, "results")
+LABELME_DIR = os.path.join(DATA_ROOT, "labelme_visualisation")
+MAPPING_DIR = os.path.join(DATA_ROOT, "mapping")
+MAPPING_FILE = os.path.join(MAPPING_DIR, "metadata_mappings.json")
+
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
+redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+PIPELINE_CONFIG_KEY = "pipeline_global_config"
+ACTIVE_CAMERAS_KEY = "pipeline_active_cameras"
+
+SEGFORMER_MODELS_DIR = os.getenv(
+    "SEGFORMER_MODELS_ROOT",
+    os.path.expanduser("~/yolo-smart-mobility/models/SegFormer"),
+)
+YOLO_MODELS_DIR = os.getenv(
+    "YOLO_MODELS_ROOT",
+    os.path.expanduser("~/yolo-smart-mobility/models/YOLO"),
+)
+
+
+def acquire_camera_slot(camera_id: int) -> bool:
+    """Admit a distinct camera only when fleet capacity is available."""
+    lock_key = "pipeline_active_cameras_lock"
+    lock_token = str(time.time_ns())
+    if not redis_client.set(lock_key, lock_token, nx=True, ex=5):
+        return False
+    try:
+        config = json.loads(redis_client.get(PIPELINE_CONFIG_KEY) or "{}")
+        limit = int(config.get("max_concurrent_cameras", 4))
+        camera_key = str(camera_id)
+        active = redis_client.smembers(ACTIVE_CAMERAS_KEY)
+        if camera_key in active:
+            return True
+        if len(active) >= limit:
+            return False
+        redis_client.sadd(ACTIVE_CAMERAS_KEY, camera_key)
+        print(
+            f"[Capacity] Admitted camera {camera_id} ({len(active) + 1}/{limit})",
+            flush=True,
+        )
+        return True
+    finally:
+        if redis_client.get(lock_key) == lock_token:
+            redis_client.delete(lock_key)
+
+
+def release_camera_slot(camera_id: int):
+    redis_client.srem(ACTIVE_CAMERAS_KEY, str(camera_id))
+    print(f"[Capacity] Released camera {camera_id}", flush=True)
+
+
 class Camera(Base):
     __tablename__ = "cameras"
     id = Column(Integer, primary_key=True, index=True)
@@ -80,58 +130,32 @@ class Camera(Base):
     hours_recorded = Column(Float, default=0.0)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
-# 2. Import Pipeline Components safely
 
-
-# 3. Initialize Celery App
-celery_app = Celery('tasks', broker=os.getenv("REDIS_URL", "redis://redis:6379/0"))
-app = celery_app  # Fallback handler alias
-
-# 4. Storage Configuration & Initializer Utility
-DATA_ROOT = "/data"
-RAW_DIR = os.path.join(DATA_ROOT, "raw")
-MASKED_DIR = os.path.join(DATA_ROOT, "masked")
-RESULTS_DIR = os.path.join(DATA_ROOT, "results")
-MAPPING_DIR = os.path.join(DATA_ROOT, "mapping")
-MAPPING_FILE = os.path.join(MAPPING_DIR, "metadata_mappings.json")
-# Base models path definition (can also be pulled from ENV)
-SEGFORMER_MODELS_DIR = os.getenv(
-    "SEGFORMER_MODELS_ROOT",
-    os.path.expanduser("~/yolo-smart-mobility/models/SegFormer")
-)
-DEFAULT_MODEL_DIR = os.path.join("~/yolo-smart-mobility/models", "default")
-
-YOLO_MODELS_DIR = os.getenv(
-    "YOLO_MODELS_ROOT",
-    os.path.expanduser("~/yolo-smart-mobility/models/YOLO")
-)
-DEFAULT_MODEL_DIR = os.path.join("~/yolo-smart-mobility/models", "default")
+celery_app = Celery("tasks", broker=os.getenv("REDIS_URL", "redis://redis:6379/0"))
+app = celery_app
 
 
 def initialize_storage():
-    """Guarantees directory paths, camera models directories, and index mappings exist gracefully with write permissions."""
-    # 1. Base storage & models root directories
-    for path in [RAW_DIR, MASKED_DIR, RESULTS_DIR, MAPPING_DIR, SEGFORMER_MODELS_DIR, YOLO_MODELS_DIR]:
+    """Guarantees directory paths, camera models directories, and index mappings exist."""
+    for path in [
+        RAW_DIR,
+        MASKED_DIR,
+        AVERAGED_DIR,
+        RESULTS_DIR,
+        LABELME_DIR,
+        MAPPING_DIR,
+        SEGFORMER_MODELS_DIR,
+        YOLO_MODELS_DIR,
+    ]:
         make_dir_accessible(path)
-    
-    # 2. Per-camera storage & model directories
-    db = SessionLocal() 
+
+    db = SessionLocal()
     try:
         for camera in db.query(Camera).all():
-            camera_raw_dir = os.path.join(RAW_DIR, f"camera_{camera.id}")
-            make_dir_accessible(camera_raw_dir)
-
-            mapping_camera_dir = os.path.join(MAPPING_DIR, f"camera_{camera.id}")
-            make_dir_accessible(mapping_camera_dir)
-
-            # Ensure camera-specific SegFormer directory exists
-            camera_models_dir = os.path.join(SEGFORMER_MODELS_DIR, f"camera_{camera.id}")
-            make_dir_accessible(camera_models_dir)
-
-            # Ensure camera-specific YOLO directory exists
-            camera_yolo_dir = os.path.join(YOLO_MODELS_DIR, f"camera_{camera.id}")
-            make_dir_accessible(camera_yolo_dir)    
-
+            make_dir_accessible(os.path.join(RAW_DIR, f"camera_{camera.id}"))
+            make_dir_accessible(os.path.join(MAPPING_DIR, f"camera_{camera.id}"))
+            make_dir_accessible(os.path.join(SEGFORMER_MODELS_DIR, f"camera_{camera.id}"))
+            make_dir_accessible(os.path.join(YOLO_MODELS_DIR, f"camera_{camera.id}"))
     finally:
         db.close()
 
@@ -140,39 +164,25 @@ def append_to_mapping_registry(frame_id, frame_metadata, mapping_file_path=MAPPI
     """Safely updates the master JSON mapping file."""
     try:
         if os.path.exists(mapping_file_path):
-            with open(mapping_file_path, 'r') as f:
+            with open(mapping_file_path, "r") as f:
                 data = json.load(f)
         else:
             data = {}
-        
+
         data[frame_id] = frame_metadata
-        
-        # Atomic write pattern to avoid file corruption
+
         temp_file = mapping_file_path + ".tmp"
-        with open(temp_file, 'w') as f:
+        with open(temp_file, "w") as f:
             json.dump(data, f, indent=4)
         os.replace(temp_file, mapping_file_path)
     except Exception as e:
         print(f"Failed to update metadata registry: {e}")
 
+
 def draw_bounding_boxes(frame, boxes):
-    """Draws visual detection boxes directly onto the frame copy."""
-    annotated = frame.copy()
-    for item in boxes:
-        box = item["box"]
-        # Convert coordinates to integers
-        x1, y1, x2, y2 = map(int, box)
-        label = f"{item['class']} {item['confidence']:.2f}"
-        
-        # Draw dynamic bounding boxes (Neon Green)
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 2)
-        cv2.putText(annotated, label, (x1, max(y1 - 10, 20)), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-    return annotated
+    """Draws visual detection boxes directly onto a copy of the frame."""
+    return YOLODetector.draw_detections(frame, boxes)
 
-
-
-# celery task for managing the video stream pipelines ,this will setup flags: start,pause,stop for each camera id, and will be able to start and stop the pipeline for each camera id
 
 @celery_app.task(bind=True)
 def manage_video_pipeline(self, camera_id: int, action: str):
@@ -181,145 +191,33 @@ def manage_video_pipeline(self, camera_id: int, action: str):
         camera = db.query(Camera).filter(Camera.id == camera_id).first()
         if not camera:
             return {"status": "failed", "error": f"Camera {camera_id} not found."}
-        
+
         if action == "start":
             camera.status = "active"
             db.commit()
-            # Trigger the video stream processing task
             process_video_stream.delay(camera_id, camera.url)
             return {"status": "success", "message": f"Camera {camera_id} pipeline started."}
-        
-        elif action == "pause":
+
+        if action == "pause":
             camera.status = "paused"
             db.commit()
             return {"status": "success", "message": f"Camera {camera_id} pipeline paused."}
-        
-        elif action == "stop":
+
+        if action == "stop":
             camera.status = "stopped"
             db.commit()
             return {"status": "success", "message": f"Camera {camera_id} pipeline stopped."}
-        
-        else:
-            return {"status": "failed", "error": f"Invalid action '{action}' specified."}
+
+        return {"status": "failed", "error": f"Invalid action '{action}' specified."}
     finally:
         db.close()
 
 
-
-
-
-# Assuming these are imported from your project pipeline modules:
-# from utils import initialize_storage, ImageScraper, MaskApplicator, YOLODetector, draw_bounding_boxes, append_to_mapping_registry
-
-# @celery_app.task(bind=True)
-# def process_video_stream(self, camera_id: int, url: str):
-#     initialize_storage()
-
-#     # Pre-create output directories for this camera ONCE at task start
-#     camera_raw_dir = os.path.join(RAW_DIR, f"camera_{camera_id}")
-#     camera_masked_dir = os.path.join(MASKED_DIR, f"camera_{camera_id}")
-#     camera_results_dir = os.path.join(RESULTS_DIR, f"camera_{camera_id}")
-#     camera_mapping_dir = os.path.join(MAPPING_DIR, f"camera_{camera_id}")
-#     camera_models_dir = os.path.join(SEGFORMER_MODELS_DIR, f"camera_{camera_id}")    
-
-#     make_dir_accessible(camera_raw_dir)
-#     make_dir_accessible(camera_masked_dir)
-#     make_dir_accessible(camera_results_dir)
-#     make_dir_accessible(camera_mapping_dir)
-#     make_dir_accessible(camera_models_dir)
-
-#     scraper = ImageScraper(url)
-#     preprocessor = MaskApplicator(camera_id)
-#     detector = YOLODetector()
-
-#     print(f"[Pipeline Initialized] Started stream monitor for Camera ID: {camera_id}")
-
-#     while True:
-#         # Create a fresh DB session for state checking & telemetry
-#         db = SessionLocal()
-#         try:
-#             camera = db.query(Camera).filter(Camera.id == camera_id).first()
-
-#             # Guard 1: Camera removed from Database
-#             if not camera:
-#                 print(f"[Pipeline Exit] Camera ID {camera_id} no longer exists in DB.")
-#                 break
-
-#             # Guard 2: Explicit STOP state
-#             if camera.status == "stopped":
-#                 print(f"[Pipeline Terminated] Camera ID {camera_id} state is 'stopped'. Exiting worker loop.")
-#                 break
-
-#             # Guard 3: PAUSED state (Idle loop without killing task)
-#             if camera.status == "paused":
-#                 print(f"[Pipeline Paused] Camera ID {camera_id} is currently paused. Retrying in 5s...")
-#                 time.sleep(5)
-#                 continue
-
-#             # --- ACTIVE PROCESSING LOGIC ---
-#             if camera.status == "active":
-#                 start_time = time.time()
-
-#                 frame = scraper.fetch_frame()
-#                 if frame is not None:
-#                     # 1. Pipeline Execution Stages
-#                     masked = preprocessor.apply_mask(frame)
-#                     detections = detector.detect_vehicles(masked)
-
-#                     # 2. Build Structural Storage Entities
-#                     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-#                     frame_uid = f"cam_{camera_id}_{timestamp}"
-
-#                     raw_path = os.path.join(camera_raw_dir, f"{frame_uid}_raw.jpg")
-#                     masked_path = os.path.join(camera_masked_dir, f"{frame_uid}_masked.jpg")
-#                     result_path = os.path.join(camera_results_dir, f"{frame_uid}_results.jpg")
-#                     mapping_path = os.path.join(camera_mapping_dir, f"{camera.id}_mapping.json")
-
-
-#                     # Annotate objects detected on a separate image array copy
-#                     annotated_frame = draw_bounding_boxes(masked, detections.get("boxes", []))
-
-#                     # 3. Persist Image Entities onto Disk
-#                     cv2.imwrite(raw_path, frame)
-#                     cv2.imwrite(masked_path, masked)
-#                     cv2.imwrite(result_path, annotated_frame)
-
-#                     for p in [raw_path, masked_path, result_path]:
-#                         try:
-#                             os.chmod(p, 0o666)
-#                         except Exception:
-#                             pass
-#                     # 4. Map references to the master JSON Root index
-#                     meta_payload = {
-#                         "camera_id": camera_id,
-#                         "timestamp": datetime.datetime.now().isoformat(),
-#                         "vehicle_count": detections.get("vehicle_count", 0),
-#                         "file_paths": {
-#                             "raw": os.path.relpath(raw_path, DATA_ROOT),
-#                             "masked": os.path.relpath(masked_path, DATA_ROOT),
-#                             "results": os.path.relpath(result_path, DATA_ROOT)
-#                         },
-#                         "detections": detections.get("boxes", [])
-#                     }
-#                     append_to_mapping_registry(frame_uid, meta_payload, mapping_file_path=mapping_path)
-
-#                     # 5. Database Telemetry Update
-#                     elapsed_hours = (time.time() - start_time) / 3600.0
-#                     camera.hours_recorded += elapsed_hours
-#                     db.commit()
-
-#         except Exception as err:
-#             print(f"[Pipeline Error] Exception in loop for Camera {camera_id}: {err}")
-#             db.rollback()
-#         finally:
-#             db.close()  # Always release DB connection before sleeping
-
-#         # Processing Interval Delay
-#         time.sleep(10)
-
-
-
-def aggregate_mapping_data(mapping_file_path: str, min_duration_seconds: float = 0.0, min_frame_count: int = 1) -> tuple:
+def aggregate_mapping_data(
+    mapping_file_path: str,
+    min_duration_seconds: float = 0.0,
+    min_frame_count: int = 1,
+) -> tuple:
     if not os.path.exists(mapping_file_path):
         return set(), {}
 
@@ -331,21 +229,19 @@ def aggregate_mapping_data(mapping_file_path: str, min_duration_seconds: float =
 
     aggregated_stats = {}
 
-    for frame_uid, frame_meta in mapping_data.items():
+    for _, frame_meta in mapping_data.items():
         for det in frame_meta.get("detections", []):
-            tid = det.get("track_id")
+            tid = det.get("visit_id")
             if tid is None:
                 continue
 
-            # Ensure track_id is integer
-            tid = int(tid)
             duration = float(det.get("duration_seconds", 0.0))
 
             if tid not in aggregated_stats:
                 aggregated_stats[tid] = {
                     "frame_count": 0,
                     "max_duration": 0.0,
-                    "class": det.get("class", "vehicle")
+                    "class": det.get("class", "vehicle"),
                 }
 
             aggregated_stats[tid]["frame_count"] += 1
@@ -353,38 +249,183 @@ def aggregate_mapping_data(mapping_file_path: str, min_duration_seconds: float =
                 aggregated_stats[tid]["max_duration"] = duration
 
     valid_track_ids = {
-        tid for tid, stats in aggregated_stats.items()
-        if stats["max_duration"] >= min_duration_seconds and stats["frame_count"] >= min_frame_count
+        tid
+        for tid, stats in aggregated_stats.items()
+        if stats["max_duration"] >= min_duration_seconds
+        and stats["frame_count"] >= min_frame_count
     }
 
-    filtered_stats = {tid: stats for tid, stats in aggregated_stats.items() if tid in valid_track_ids}
+    filtered_stats = {
+        tid: stats for tid, stats in aggregated_stats.items() if tid in valid_track_ids
+    }
 
     return valid_track_ids, filtered_stats
 
+
+def aggregate_recent_visits(mapping_file_path: str, lookback_frames: int, min_presence_frames: int) -> tuple:
+    """Validate visits retrospectively over only the newest captured frames."""
+    if not os.path.exists(mapping_file_path):
+        return set(), {}
+    try:
+        with open(mapping_file_path, "r") as file:
+            records = list(json.load(file).values())
+    except Exception:
+        return set(), {}
+    recent = sorted(records, key=lambda record: record.get("timestamp", ""))[-lookback_frames:]
+    stats = {}
+    for record in recent:
+        for detection in record.get("detections", []):
+            visit_id = detection.get("visit_id")
+            if not visit_id:
+                continue
+            item = stats.setdefault(visit_id, {"frame_count": 0, "max_duration": 0.0, "class": detection.get("class", "vehicle")})
+            item["frame_count"] += 1
+            item["max_duration"] = max(item["max_duration"], float(detection.get("duration_seconds", 0.0)))
+    accepted = {visit_id for visit_id, item in stats.items() if item["frame_count"] >= min_presence_frames}
+    return accepted, {visit_id: item for visit_id, item in stats.items() if visit_id in accepted}
+
+
+class ParkingVisitTracker:
+    """Assign stable parking-visit IDs without claiming returning cars are identical.
+
+    Tracker IDs and IoU are used only across a short continuous-presence gap.
+    Once absent longer than `max_gap_seconds`, a vehicle is closed; a later
+    detection always creates a new visit until plate recognition is available.
+    """
+    def __init__(self, max_gap_seconds: float = 75.0):
+        self.max_gap_seconds = max_gap_seconds
+        self.active = {}
+        self.next_visit = 1
+        self.session_id = int(time.time())
+        self.frame_count = 0
+
+    @staticmethod
+    def _iou(first, second):
+        x1, y1 = max(first[0], second[0]), max(first[1], second[1])
+        x2, y2 = min(first[2], second[2]), min(first[3], second[3])
+        intersection = max(0, x2-x1) * max(0, y2-y1)
+        union = max(0, first[2]-first[0]) * max(0, first[3]-first[1]) + max(0, second[2]-second[0]) * max(0, second[3]-second[1]) - intersection
+        return intersection / union if union else 0.0
+
+    def update(self, detections, now):
+        self.frame_count += 1
+        for visit_id in list(self.active):
+            if now - self.active[visit_id]["last_seen"] > self.max_gap_seconds:
+                del self.active[visit_id]
+        claimed = set()
+        for detection in detections:
+            track_id = detection.get("track_id")
+            visit_id = next((key for key, visit in self.active.items() if visit.get("raw_track_id") == track_id and track_id is not None), None)
+            if visit_id is None:
+                candidates = [(key, visit) for key, visit in self.active.items() if key not in claimed and visit["class"] == detection.get("class") and self._iou(visit["box"], detection["box"]) >= 0.45]
+                visit_id = max(candidates, key=lambda pair: self._iou(pair[1]["box"], detection["box"]))[0] if candidates else None
+            if visit_id is None:
+                visit_id = f"visit-{self.session_id}-{self.next_visit:06d}"
+                self.next_visit += 1
+                self.active[visit_id] = {"first_seen": now, "last_seen": now, "observed_seconds": 0.0, "frames_present": 0, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id}
+            visit = self.active[visit_id]
+            gap = now - visit["last_seen"]
+            if visit["frames_present"] and gap <= self.max_gap_seconds:
+                visit["observed_seconds"] += gap
+            visit.update({"last_seen": now, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id})
+            visit["frames_present"] += 1
+            claimed.add(visit_id)
+            detection.update({"visit_id": visit_id, "duration_seconds": round(visit["observed_seconds"], 2), "frames_present": visit["frames_present"], "frames_captured": self.frame_count, "coverage_ratio": round(visit["frames_present"] / self.frame_count, 4)})
+        return {"captured_frames": self.frame_count, "active_visits": len(self.active)}
+
+
+class ParkingAreaMask:
+    """Loads LabelMe parking rectangles/polygons and rasterises them per frame."""
+    def __init__(self, camera_id: int):
+        self.path = os.path.join(DATA_ROOT, "labelme", f"camera_{camera_id}", "parking_area.json")
+
+    def for_frame(self, frame_shape):
+        if not os.path.exists(self.path):
+            return None
+
+        try:
+            with open(self.path, "r") as file:
+                data = json.load(file)
+            height, width = frame_shape[:2]
+            source_width, source_height = float(data.get("imageWidth") or width), float(data.get("imageHeight") or height)
+            mask = np.zeros((height, width), dtype=np.uint8)
+            for shape in data.get("shapes", []):
+                points = shape.get("points", [])
+                if len(points) < 2:
+                    continue
+                scaled = np.array([[round(float(x) * width / source_width), round(float(y) * height / source_height)] for x, y in points], dtype=np.int32)
+                if len(scaled) == 2:  # LabelMe rectangle
+                    cv2.rectangle(mask, tuple(scaled[0]), tuple(scaled[1]), 255, thickness=-1)
+                else:
+                    cv2.fillPoly(mask, [scaled], 255)
+            return mask if cv2.countNonZero(mask) else None
+        except Exception as error:
+            print(f"[Parking area] Unable to read LabelMe annotation: {error}", flush=True)
+            return None
+
+
+def colored_mask_preview(frame, mask, color):
+    """Tint mask pixels for review without destroying the underlying image."""
+    preview = frame.copy()
+    if mask is not None:
+        overlay = frame.copy()
+        overlay[mask > 0] = color
+        preview = cv2.addWeighted(frame, 0.55, overlay, 0.45, 0)
+    return preview
+
+
 @celery_app.task(bind=True)
 def process_video_stream(self, camera_id: int, url: str):
+    if not acquire_camera_slot(camera_id):
+        print(
+            f"[Capacity] Camera {camera_id} is queued; fleet capacity is full. Retrying in 30 seconds.",
+            flush=True,
+        )
+        raise self.retry(countdown=30, max_retries=None)
+
     initialize_storage()
 
     camera_raw_dir = os.path.join(RAW_DIR, f"camera_{camera_id}")
     camera_masked_dir = os.path.join(MASKED_DIR, f"camera_{camera_id}")
+    camera_averaged_dir = os.path.join(AVERAGED_DIR, f"camera_{camera_id}")
     camera_results_dir = os.path.join(RESULTS_DIR, f"camera_{camera_id}")
+    camera_labelme_dir = os.path.join(LABELME_DIR, f"camera_{camera_id}")
     camera_mapping_dir = os.path.join(MAPPING_DIR, f"camera_{camera_id}")
     camera_vis_dir = os.path.join(DATA_ROOT, "visualisation", f"camera_{camera_id}")
 
-    make_dir_accessible(camera_raw_dir)
-    make_dir_accessible(camera_masked_dir)
-    make_dir_accessible(camera_results_dir)
-    make_dir_accessible(camera_mapping_dir)
-    make_dir_accessible(camera_vis_dir)
+    for d in (
+        camera_raw_dir,
+        camera_masked_dir,
+        camera_averaged_dir,
+        camera_results_dir,
+        camera_labelme_dir,
+        camera_mapping_dir,
+        camera_vis_dir,
+    ):
+        make_dir_accessible(d)
 
     scraper = ImageScraper(url)
-    preprocessor = MaskApplicator(camera_id)
-    detector = YOLODetector(camera_id)
-# In tasks.py:
-    visualizer = Visualizer(camera_id, data_root=DATA_ROOT)
-    vehicle_tracker_history = {}
 
-    print(f"[Pipeline Initialized] Started stream monitor for Camera ID: {camera_id}")
+    preprocessor = None
+    detector = None
+    model_errors = []
+    try:
+        preprocessor = MaskApplicator(camera_id)
+    except Exception as err:
+        model_errors.append(f"segmentation unavailable: {err}")
+        print(f"[Pipeline Degraded] Camera {camera_id}: {model_errors[-1]}", flush=True)
+    try:
+        detector = YOLODetector(camera_id)
+    except Exception as err:
+        model_errors.append(f"detection unavailable: {err}")
+        print(f"[Pipeline Degraded] Camera {camera_id}: {model_errors[-1]}", flush=True)
+
+    visualizer = Visualizer(camera_id, data_root=DATA_ROOT)
+    visit_tracker = ParkingVisitTracker()
+    temporal_averager = TemporalMaskAverager()
+    parking_area_mask = ParkingAreaMask(camera_id)
+
+    print(f"[Pipeline Initialized] Started stream monitor for Camera ID: {camera_id}", flush=True)
 
     while True:
         db = SessionLocal()
@@ -393,6 +434,7 @@ def process_video_stream(self, camera_id: int, url: str):
 
             if not camera or camera.status == "stopped":
                 scraper.close()
+                release_camera_slot(camera_id)
                 break
 
             if camera.status == "paused":
@@ -405,133 +447,198 @@ def process_video_stream(self, camera_id: int, url: str):
 
                 frame = scraper.fetch_frame()
                 if frame is not None:
-                    # 1. Masking
-                    binary_mask = preprocessor.generate_mask(frame)
-                    masked = preprocessor.apply_mask(frame)
+                    config = json.loads(redis_client.get(f"camera:{camera_id}:pipeline_config") or "{}")
+                    average_frames = int(config.get("temporal_average_frames", 12))
+                    presence_ratio = float(config.get("temporal_presence_ratio", 0.7))
+                    detection_input = config.get("detection_input", "raw")
+                    annotated_parking_mask = parking_area_mask.for_frame(frame.shape)
+                    use_labelme = bool(config.get("labelme_mask_enabled", True)) and annotated_parking_mask is not None
+                    labelme_preview = colored_mask_preview(frame, annotated_parking_mask if use_labelme else None, (255, 180, 0))
+                    segformer_input = labelme_preview if use_labelme and config.get("segformer_input", "labelme") == "labelme" else frame
+                    if preprocessor and config.get("segformer_enabled", True):
+                        vehicle_mask = preprocessor.generate_mask(segformer_input)
+                        segformer_masked = preprocessor.apply_mask(frame, vehicle_mask)
+                    else:
+                        vehicle_mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+                        segformer_masked = frame.copy()
 
-                    # 2. Detector + Tracking
-                    detections = detector.detect_and_track_vehicles(frame, binary_parking_mask=binary_mask)
+                    if use_labelme:
+                        vehicle_mask = cv2.bitwise_and(vehicle_mask, annotated_parking_mask)
+                    parking_pixels = int(cv2.countNonZero(annotated_parking_mask)) if use_labelme else 0
+                    occupied_pixels = int(cv2.countNonZero(vehicle_mask)) if use_labelme and config.get("segformer_enabled", True) else 0
+                    occupancy = {"parking_pixels": parking_pixels, "occupied_pixels": occupied_pixels, "empty_pixels": max(0, parking_pixels - occupied_pixels), "rate": round(occupied_pixels / parking_pixels, 4) if parking_pixels else None}
 
-                    # 3. Track History & Duration Update
-                    current_track_ids = set()
-                    for det in detections.get("boxes", []):
-                        tid = det.get("track_id")
-                        if tid is not None:
-                            current_track_ids.add(tid)
-                            if tid not in vehicle_tracker_history:
-                                vehicle_tracker_history[tid] = current_dt.timestamp()
+                    binary_mask = temporal_averager.update(vehicle_mask, average_frames, presence_ratio)
+                    averaged_preview = colored_mask_preview(frame, binary_mask, (60, 210, 80))
+                    stage_frames = {"raw": frame, "labelme": labelme_preview, "segformer": segformer_masked, "averaged": averaged_preview}
+                    stage_masks = {"raw": None, "labelme": annotated_parking_mask if use_labelme else None, "segformer": vehicle_mask, "averaged": binary_mask}
+                    if not config.get("temporal_average_enabled", True):
+                        stage_frames["averaged"], stage_masks["averaged"] = segformer_masked, vehicle_mask
+                    detector_frame = stage_frames.get(detection_input, frame)
+                    detector_mask = stage_masks.get(detection_input)
 
-                            det["duration_seconds"] = round(current_dt.timestamp() - vehicle_tracker_history[tid], 2)
+                    detections = (
+                        detector.detect_and_track_vehicles(
+                            detector_frame, binary_parking_mask=detector_mask,
+                            conf=float(config.get("detection_threshold", detector.conf_threshold)),
+                        )
+                        if detector
+                        else {"vehicle_count": 0, "boxes": []}
+                    )
 
-                    # Cleanup lost tracks
-                    inactive_ids = set(vehicle_tracker_history.keys()) - current_track_ids
-                    for tid in inactive_ids:
-                        del vehicle_tracker_history[tid]
+                    all_boxes = detections.get("boxes", [])
 
-                    # 4. Save Image & Update JSON Registry
+                    frame_metrics = visit_tracker.update(all_boxes, current_dt.timestamp())
+                    for det in all_boxes:
+                        print(
+                            f"[Tracking] {det['visit_id']}: frames_present={det['frames_present']}/"
+                            f"{det['frames_captured']} coverage={det['coverage_ratio']:.1%} "
+                            f"observed_stay={det['duration_seconds']:.1f}s raw_track={det.get('track_id')}",
+                            flush=True,
+                        )
+
                     timestamp_str = current_dt.strftime("%Y%m%d_%H%M%S_%f")
                     frame_uid = f"cam_{camera_id}_{timestamp_str}"
 
                     raw_path = os.path.join(camera_raw_dir, f"{frame_uid}_raw.jpg")
+                    labelme_path = os.path.join(camera_labelme_dir, f"{frame_uid}_labelme.jpg")
                     masked_path = os.path.join(camera_masked_dir, f"{frame_uid}_masked.jpg")
+                    averaged_path = os.path.join(camera_averaged_dir, f"{frame_uid}_averaged.jpg")
                     result_path = os.path.join(camera_results_dir, f"{frame_uid}_results.jpg")
-                    mapping_path = os.path.join(camera_mapping_dir, f"{camera.id}_mapping.json")
+                    mapping_path = os.path.join(
+                        camera_mapping_dir, f"{camera.id}_mapping.json"
+                    )
+
+                    visual_source = stage_frames.get(config.get("visualization_input", "averaged"), averaged_preview)
+                    annotated_frame = draw_bounding_boxes(visual_source, all_boxes)
 
                     cv2.imwrite(raw_path, frame)
-                    cv2.imwrite(masked_path, masked)
+                    cv2.imwrite(labelme_path, labelme_preview)
+                    cv2.imwrite(masked_path, segformer_masked)
+                    cv2.imwrite(averaged_path, averaged_preview)
+                    cv2.imwrite(result_path, annotated_frame)
+
+                    for p in (raw_path, labelme_path, masked_path, averaged_path, result_path):
+                        try:
+                            os.chmod(p, 0o666)
+                        except Exception:
+                            pass
+
+                    print(
+                        f"[Pipeline] Camera {camera_id}: saved verified frame {frame_uid} ({len(all_boxes)} boxes)",
+                        flush=True,
+                    )
 
                     meta_payload = {
                         "camera_id": camera_id,
                         "timestamp": current_dt.isoformat(),
                         "vehicle_count": detections.get("vehicle_count", 0),
+                        "processing_mode": "full" if not model_errors else "scrape_only",
+                        "temporal_filter": {"window_frames": average_frames, "presence_ratio": presence_ratio, "detection_input": detection_input},
+                        "occupancy": occupancy,
+                        "model_errors": model_errors,
                         "file_paths": {
                             "raw": os.path.relpath(raw_path, DATA_ROOT),
-                            "masked": os.path.relpath(masked_path, DATA_ROOT)
+                            "labelme": os.path.relpath(labelme_path, DATA_ROOT),
+                            "masked": os.path.relpath(masked_path, DATA_ROOT),
+                            "averaged": os.path.relpath(averaged_path, DATA_ROOT),
+                            "results": os.path.relpath(result_path, DATA_ROOT),
                         },
-                        "detections": detections.get("boxes", [])
+                        "detections": all_boxes,
+                        "tracking_metrics": frame_metrics,
                     }
-                    append_to_mapping_registry(frame_uid, meta_payload, mapping_file_path=mapping_path)
-
-                    # 5. VISUALISATION STEP (Filtering based on Mapping Registry)
-                    # Minimum presence criteria: 10.0 seconds stay duration & at least 2 frames
-                    valid_track_ids, aggregated_stats = aggregate_mapping_data(
-                        mapping_path, 
-                        min_duration_seconds=10.0, 
-                        min_frame_count=2
+                    append_to_mapping_registry(
+                        frame_uid, meta_payload, mapping_file_path=mapping_path
                     )
 
-                    # Keep only consistent detections for this frame
+                    valid_track_ids, aggregated_stats = aggregate_mapping_data(
+                        mapping_path, min_duration_seconds=10.0, min_frame_count=2
+                    )
+
                     filtered_detections = [
-                        det for det in detections.get("boxes", [])
-                        if det.get("track_id") in valid_track_ids
+                        det for det in all_boxes if det.get("visit_id") in valid_track_ids
                     ]
 
-                    # Generate the 3 visualization artifacts
                     vis_paths = visualizer.generate_all_visualizations(
                         frame_uid=frame_uid,
                         raw_frame=masked,
-                        filtered_detections=filtered_detections,
-                        aggregated_vehicles=aggregated_stats
+                        filtered_detections=all_boxes,
+                        aggregated_vehicles=aggregated_stats,
                     )
 
-                    # Update mapping JSON with visualization file paths
                     meta_payload["file_paths"].update(vis_paths)
                     meta_payload["vehicle_count_filtered"] = len(filtered_detections)
-                    append_to_mapping_registry(frame_uid, meta_payload, mapping_file_path=mapping_path)
+                    append_to_mapping_registry(
+                        frame_uid, meta_payload, mapping_file_path=mapping_path
+                    )
 
                     elapsed_hours = (time.time() - start_time) / 3600.0
                     camera.hours_recorded += elapsed_hours
                     db.commit()
 
+                if frame is None:
+                    print(
+                        f"[Pipeline] Camera {camera_id}: no valid source image this cycle",
+                        flush=True,
+                    )
+
         except Exception as err:
-            print(f"[Pipeline Error] Exception in loop for Camera {camera_id}: {err}")
+            print(f"[Pipeline Error] Exception in loop for Camera {camera_id}: {err}", flush=True)
             db.rollback()
         finally:
             db.close()
 
-        time.sleep(60)
+        time.sleep(SCRAPE_INTERVAL_SECONDS)
+
+
 @celery_app.task(name="tasks.compile_pipeline_video")
 def compile_pipeline_video(camera_id: str, fps: int = 5):
     if not os.path.exists(MAPPING_FILE):
         return {"status": "failed", "error": "Metadata mapping file not found on volume"}
-        
+
     try:
         with open(MAPPING_FILE, "r") as f:
             mappings = json.load(f)
     except Exception as e:
         return {"status": "failed", "error": f"Failed reading JSON: {str(e)}"}
 
-    # 1. Gather frames belonging to target camera
     frames = []
-    for frame_key, item in mappings.items():
+    for _, item in mappings.items():
         if str(item.get("camera_id")) == str(camera_id):
-            frames.append({
-                "timestamp": item.get("timestamp"),
-                "img_path": os.path.join(DATA_DIR, item["file_paths"]["results"])
-            })
-            
+            rel_res = item.get("file_paths", {}).get("results")
+            if rel_res:
+                frames.append(
+                    {
+                        "timestamp": item.get("timestamp"),
+                        "img_path": os.path.join(DATA_DIR, rel_res),
+                    }
+                )
+
     if not frames:
-        return {"status": "failed", "error": f"No frame sequence files found for camera: {camera_id}"}
-        
+        return {
+            "status": "failed",
+            "error": f"No frame sequence files found for camera: {camera_id}",
+        }
+
     frames.sort(key=lambda x: x["timestamp"])
-    
-    # 2. Build the nested storage directories
+
     output_dir = os.path.join(DATA_DIR, "raw", "animation", str(camera_id))
     os.makedirs(output_dir, exist_ok=True)
     video_output_path = os.path.join(output_dir, "pipeline_history.mp4")
-    
-    # 3. Read structure sizing specs from first image asset
+
     first_img_path = frames[0]["img_path"]
     if not os.path.exists(first_img_path):
-        return {"status": "failed", "error": f"Base image file missing from volume target path: {first_img_path}"}
-        
+        return {
+            "status": "failed",
+            "error": f"Base image file missing from volume target path: {first_img_path}",
+        }
+
     sample_img = cv2.imread(first_img_path)
     height, width, _ = sample_img.shape
-    
-    # 4. Open and write out stream file content safely
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v') 
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     video = cv2.VideoWriter(video_output_path, fourcc, fps, (width, height))
-    
+
     try:
         for frame in frames:
             img_path = frame["img_path"]
@@ -540,9 +647,9 @@ def compile_pipeline_video(camera_id: str, fps: int = 5):
                 video.write(img)
     finally:
         video.release()
-        
+
     return {
-        "status": "success", 
-        "saved_path": video_output_path, 
-        "frame_count": len(frames)
+        "status": "success",
+        "saved_path": video_output_path,
+        "frame_count": len(frames),
     }

@@ -1,0 +1,105 @@
+import os
+import time
+import cv2
+import requests
+import numpy as np
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+
+
+class ImageScraper:
+    def __init__(self, url: str):
+        self.url = url
+        
+        # Configure Headless Chrome Options
+        chrome_options = Options()
+        chrome_options.add_argument("--headless=new")
+        chrome_options.add_argument("--no-sandbox")
+        chrome_options.add_argument("--disable-dev-shm-usage")
+        chrome_options.add_argument("--disable-gpu")
+        
+        # Dynamically locate the Chromium binary on Debian/Ubuntu
+        chromium_path = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else "/usr/bin/chromium-browser"
+        chrome_options.binary_location = chromium_path
+        
+        # Driver path installed via apt-get chromium-driver
+        driver_path = "/usr/bin/chromedriver" if os.path.exists("/usr/bin/chromedriver") else "/usr/lib/chromium-browser/chromedriver"
+        
+        print(f"[INFO] Opening Chromium using binary: {chromium_path} and driver: {driver_path}")
+        service = Service(executable_path=driver_path)
+        
+        self.driver = webdriver.Chrome(service=service, options=chrome_options)
+        self.driver.set_page_load_timeout(15)
+        
+        try:
+            self.driver.get(self.url)
+        except Exception as e:
+            print(f"[WARN] Initial page load timeout or error for {self.url}: {e}")
+
+    def fetch_frame(self):
+        """Fetch only verified image bytes from the camera provider.
+
+        The browser is used to obtain the dynamically generated image URL and
+        session cookies, but never as a screenshot source. This avoids storing
+        loading screens, error pages, or viewer UI as camera frames.
+        """
+        for attempt in range(1, 4):
+            try:
+                print(f"[Scraper] camera fetch attempt {attempt}/3", flush=True)
+                refresh_button = self.driver.find_element(By.ID, "layoutpanel")
+                refresh_button.click()
+                time.sleep(2)
+
+                img_element = self.driver.find_element(By.ID, "Image1")
+                img_url = img_element.get_attribute("currentSrc") or img_element.get_attribute("src")
+                if not img_url:
+                    print("[Scraper] rejected: image source is empty", flush=True)
+                    continue
+
+                session = requests.Session()
+                for cookie in self.driver.get_cookies():
+                    session.cookies.set(cookie['name'], cookie['value'])
+                session.headers.update({
+                    "Referer": self.url,
+                    "User-Agent": self.driver.execute_script("return navigator.userAgent"),
+                    "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+                })
+                response = session.get(img_url, timeout=10)
+                content_type = response.headers.get("Content-Type", "").lower()
+                if response.status_code != 200:
+                    print(f"[Scraper] rejected: HTTP {response.status_code} for {img_url}", flush=True)
+                    continue
+                if not content_type.startswith("image/"):
+                    print(f"[Scraper] rejected: non-image content type '{content_type}'", flush=True)
+                    continue
+
+                frame = cv2.imdecode(np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR)
+                if frame is None or frame.size == 0:
+                    print("[Scraper] rejected: response could not be decoded as an image", flush=True)
+                    continue
+                height, width = frame.shape[:2]
+                if width < 64 or height < 64:
+                    print(f"[Scraper] rejected: image is too small ({width}x{height})", flush=True)
+                    continue
+
+                print(f"[Scraper] accepted actual image: {width}x{height}, {len(response.content)} bytes", flush=True)
+                return frame
+            except Exception as err:
+                print(f"[Scraper] attempt {attempt}/3 failed: {err}", flush=True)
+
+        print("[Scraper] no valid source image was captured; no frame will be stored", flush=True)
+        return None
+
+    def close(self):
+        """Safely close Chrome browser session."""
+        if hasattr(self, 'driver') and self.driver is not None:
+            try:
+                self.driver.quit()
+                print("[INFO] ChromeDriver successfully closed.")
+            except Exception as e:
+                print(f"[WARN] Exception while closing driver: {e}")
+
+    def __del__(self):
+        self.close()
