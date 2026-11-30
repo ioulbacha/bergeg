@@ -1,0 +1,5 @@
+path: /data/datasets/yolo/camera_1
+train: images/train
+val: images/val
+names:
+  0: car

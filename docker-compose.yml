@@ -29,6 +29,7 @@ services:
     volumes:
       - ./backend:/app
       - ./data:/data
+      - ./models:/app/models
     ports:
       - "8000:8000"
     environment:
@@ -44,6 +45,8 @@ services:
       - SMTP_FROM=${SMTP_FROM:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173}
       - OTP_TTL_MINUTES=${OTP_TTL_MINUTES:-10}
+      - SCRAPE_INTERVAL_SECONDS=${SCRAPE_INTERVAL_SECONDS:-5}
+      - MODELS_ROOT=/app/models
     depends_on:
       db:
         condition: service_healthy
@@ -70,7 +73,7 @@ services:
       - ./data:/data
       - ./models:/app/models
     environment:
-      - SCRAPE_INTERVAL_SECONDS=60
+      - SCRAPE_INTERVAL_SECONDS=${SCRAPE_INTERVAL_SECONDS:-5}
       - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
       - REDIS_URL=redis://redis:6379/0
       - PYTHONPATH=/app:/app/backend

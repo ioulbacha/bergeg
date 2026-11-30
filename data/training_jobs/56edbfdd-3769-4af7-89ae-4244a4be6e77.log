@@ -1,0 +1,7 @@
+Training queued for camera 1
+Base model: /app/models/YOLO/base/best.pt
+Dataset: /data/datasets/yolo/camera_1/data.yaml
+Epochs: 10; image size: 640
+
+
+TRAINING FAILED: name 'functools' is not defined

@@ -42,6 +42,20 @@ class YOLODetector:
         os.makedirs(camera_dir, exist_ok=True)
 
         valid_extensions = (".pt", ".onnx", ".engine")
+        # The registry writes this marker when an operator activates a model.
+        # Honour it before applying the normal best.pt fallback convention.
+        active_marker = os.path.join(camera_dir, "active_model.json")
+        if os.path.isfile(active_marker):
+            try:
+                import json
+                active_name = json.load(open(active_marker)).get("filename")
+                active_path = os.path.join(camera_dir, active_name or "")
+                if active_name and active_path.endswith(valid_extensions) and os.path.isfile(active_path):
+                    self.is_custom_weights = True
+                    print(f"[YOLODetector] Loaded activated model for Camera {self.camera_id}: {active_path}", flush=True)
+                    return active_path
+            except (OSError, ValueError, TypeError):
+                pass
         candidates = [
             os.path.join(camera_dir, f)
             for f in os.listdir(camera_dir)

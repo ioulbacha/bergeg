@@ -7,6 +7,7 @@ import secrets
 import smtplib
 import datetime
 import shutil
+from pathlib import Path
 from typing import List, Optional, Literal
 
 from fastapi import FastAPI, Depends, HTTPException, status, Header
@@ -42,7 +43,7 @@ OTP_TTL_MINUTES = int(os.getenv("OTP_TTL_MINUTES", "10"))
 app.mount("/files", StaticFiles(directory=DATA_DIR, check_dir=False), name="files")
 
 # Connection instances
-celery_client = Celery('tasks', broker=CELERY_BROKER_URL)
+celery_client = Celery('tasks', broker=CELERY_BROKER_URL, backend=CELERY_BROKER_URL)
 redis_client = redis.Redis.from_url(CELERY_BROKER_URL, decode_responses=True)
 
 # --- PYDANTIC SCHEMAS ---
@@ -75,13 +76,28 @@ class PipelineConfig(BaseModel):
 class CameraPipelineConfig(BaseModel):
     detection_threshold: float = Field(default=0.25, ge=0.1, le=1.0)
     labelme_mask_enabled: bool = True
+    labelme_mask_style: Literal["normal", "inverted"] = "normal"
+    labelme_visualization_input: Literal["raw", "labelme"] = "labelme"
     segformer_enabled: bool = True
     segformer_input: Literal["raw", "labelme"] = "labelme"
+    segformer_visualization_input: Literal["raw", "labelme", "segformer"] = "segformer"
+    segformer_mask_style: Literal["normal", "inverted"] = "normal"
     temporal_average_enabled: bool = True
+    temporal_average_input: Literal["raw", "labelme", "segformer"] = "segformer"
+    temporal_average_visualization_input: Literal["raw", "labelme", "segformer", "averaged"] = "averaged"
+    temporal_average_mask_style: Literal["normal", "inverted"] = "normal"
     temporal_average_frames: int = Field(default=12, ge=2, le=200)
     temporal_presence_ratio: float = Field(default=0.7, ge=0.05, le=1.0)
-    detection_input: Literal["raw", "labelme", "segformer", "averaged"] = "raw"
-    visualization_input: Literal["raw", "labelme", "segformer", "averaged"] = "averaged"
+    detection_input: Literal["raw", "labelme", "segformer", "averaged"] = "averaged"
+    visualization_input: Literal["raw", "labelme", "segformer", "averaged", "results"] = "results"
+    # Four or more matching points: [image_x, image_y] -> [meters_x, meters_y].
+    ground_plane_image_points: List[List[float]] = Field(default_factory=list)
+    ground_plane_world_points: List[List[float]] = Field(default_factory=list)
+    night_start: str = "18:00"
+    night_end: str = "06:00"
+    night_gamma: float = Field(default=0.72, gt=0.1, le=3.0)
+    night_clahe_clip: float = Field(default=2.0, gt=0.1, le=10.0)
+    auto_dark_luma_threshold: Optional[float] = Field(default=45.0, ge=0, le=255)
 
 class VideoCompileRequest(BaseModel):
     camera_id: str
@@ -104,6 +120,20 @@ class FleetCommandRequest(BaseModel):
 
 class LabelMeAnnotationRequest(BaseModel):
     annotation: dict
+
+class TrainingClassesRequest(BaseModel):
+    classes: List[str]
+
+class ModelActionRequest(BaseModel):
+    filename: str
+
+class ModelUploadRequest(ModelActionRequest):
+    content_base64: str
+
+class YoloTrainingRequest(BaseModel):
+    base_model: str
+    epochs: int = Field(default=50, ge=1, le=1000)
+    image_size: int = Field(default=640, ge=128, le=2048)
 
 
 def _hash_password(password: str, salt: str | None = None, enforce_length: bool = True) -> str:
@@ -329,7 +359,7 @@ def camera_analytics(camera_id: int, user=Depends(require_user)):
     """Summarise the per-camera mapping registry for the admin dashboard."""
     mapping_path = os.path.join(DATA_DIR, "mapping", f"camera_{camera_id}", f"{camera_id}_mapping.json")
     if not os.path.exists(mapping_path):
-        return {"frames": [], "summary": {"frame_count": 0, "detections": 0, "avg_confidence": 0, "tracked_vehicles": 0}}
+        return {"frames": [], "summary": {"frame_count": 0, "detections": 0, "avg_confidence": 0, "tracked_vehicles": 0}, "pipeline_state": None}
     with open(mapping_path, "r") as file:
         mapping = json.load(file)
     frames, confidences, track_ids, visits = [], [], set(), {}
@@ -358,10 +388,23 @@ def camera_analytics(camera_id: int, user=Depends(require_user)):
             "masked": f"/files/{files['masked']}" if files.get("masked") else None,
             "averaged": f"/files/{files['averaged']}" if files.get("averaged") else None,
             "results": f"/files/{files['results']}" if files.get("results") else None,
+            "visualization": f"/files/{files['visualization']}" if files.get("visualization") else None,
             "occupancy": record.get("occupancy"),
             "detections": detections,
         })
     frames.sort(key=lambda item: item["timestamp"] or "")
+    def state_for(frame_id, record):
+        state = record.get("pipeline_state")
+        if state:
+            return state
+        detections = record.get("detections", [])
+        temporal = record.get("temporal_filter", {})
+        return {"frame_id": frame_id, "timestamp": record.get("timestamp"), "occupancy": record.get("occupancy"), "detection": {"input": temporal.get("detection_input", "not recorded"), "vehicle_count": record.get("vehicle_count", len(detections)), "persistent_vehicle_count": record.get("vehicle_count_filtered", 0), "average_confidence": round(sum(float(item.get("confidence", 0)) for item in detections) / len(detections), 3) if detections else 0}}
+    pipeline_states = [state_for(frame_id, record) for frame_id, record in sorted(mapping.items(), key=lambda item: item[1].get("timestamp", ""))][-200:]
+    latest_state = pipeline_states[-1] if pipeline_states else None
+    # Older mappings predate the state ledger. Derive the values that were
+    # already stored with those frames so the Performance view is useful while
+    # newly processed frames begin writing frame_states.json.
     return {
         "frames": frames[-100:],
         "visits": sorted(visits.values(), key=lambda item: item["visit_id"]),
@@ -370,6 +413,9 @@ def camera_analytics(camera_id: int, user=Depends(require_user)):
             "avg_confidence": round(sum(confidences) / len(confidences), 3) if confidences else 0,
             "tracked_vehicles": len(track_ids),
         },
+        "pipeline_state": latest_state,
+        "pipeline_states": pipeline_states,
+        "scrape_interval_seconds": int(os.getenv("SCRAPE_INTERVAL_SECONDS", "60")),
     }
 
 
@@ -404,6 +450,194 @@ def import_parking_area(camera_id: int, payload: LabelMeAnnotationRequest, db: S
     with open(os.path.join(destination, "parking_area.json"), "w") as file:
         json.dump({"imageWidth": payload.annotation.get("imageWidth"), "imageHeight": payload.annotation.get("imageHeight"), "shapes": parking_shapes}, file, indent=2)
     return {"status": "saved", "parking_areas": len(parking_shapes)}
+
+
+# --- YOLO TRAINING WORKSPACE AND MODEL REGISTRY ---
+# The mounted models directory is the single source of truth for weights.  Each
+# camera owns models/YOLO/camera_<id>, while annotations/datasets remain in data.
+MODELS_DIR = Path(os.getenv("MODELS_ROOT", "/app/models"))
+YOLO_MODELS_DIR = MODELS_DIR / "YOLO"
+YOLO_BASE_MODELS_DIR = YOLO_MODELS_DIR / "base"
+VALID_WEIGHT_EXTENSIONS = {".pt", ".onnx", ".engine"}
+
+def _camera_training_root(camera_id: int) -> Path:
+    return Path(DATA_DIR) / "labelme" / f"camera_{camera_id}"
+
+def _camera_model_dir(camera_id: int) -> Path:
+    path = YOLO_MODELS_DIR / f"camera_{camera_id}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+def _safe_filename(value: str) -> str:
+    name = Path(value).name
+    if not name or name != value or name in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+    return name
+
+@app.get("/cameras/{camera_id}/training-workspace")
+def get_training_workspace(camera_id: int, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    root = _camera_training_root(camera_id)
+    classes_file = root / "classes.json"
+    classes = json.loads(classes_file.read_text()).get("classes", []) if classes_file.exists() else []
+    annotation_dir = root / "annotations"
+    annotations = len(list(annotation_dir.glob("*.json"))) if annotation_dir.exists() else 0
+    images = root / "images"
+    image_count = len([p for p in images.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}]) if images.exists() else 0
+    return {"classes": classes, "annotations": annotations, "images": image_count,
+            "labelme_image_directory": f"/data/labelme/camera_{camera_id}/images",
+            "dataset_directory": f"/data/datasets/yolo/camera_{camera_id}"}
+
+@app.put("/cameras/{camera_id}/training-workspace/classes")
+def save_training_classes(camera_id: int, payload: TrainingClassesRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    classes = list(dict.fromkeys(item.strip() for item in payload.classes if item.strip()))
+    if not classes:
+        raise HTTPException(status_code=400, detail="Define at least one class.")
+    root = _camera_training_root(camera_id); root.mkdir(parents=True, exist_ok=True)
+    (root / "classes.json").write_text(json.dumps({"classes": classes}, indent=2))
+    return {"classes": classes}
+
+@app.post("/cameras/{camera_id}/training-workspace/annotations")
+def import_training_annotation(camera_id: int, payload: LabelMeAnnotationRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    annotation = payload.annotation
+    if not annotation.get("shapes"):
+        raise HTTPException(status_code=400, detail="The LabelMe JSON contains no shapes.")
+    image_name = _safe_filename(str(annotation.get("imagePath") or f"annotation_{secrets.token_hex(6)}.jpg"))
+    root = _camera_training_root(camera_id); annotations = root / "annotations"; annotations.mkdir(parents=True, exist_ok=True)
+    (annotations / f"{Path(image_name).stem}.json").write_text(json.dumps(annotation, indent=2))
+    return {"status": "saved", "image": image_name, "shapes": len(annotation["shapes"])}
+
+@app.post("/cameras/{camera_id}/training-workspace/export-yolo")
+def export_yolo_dataset(camera_id: int, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    root = _camera_training_root(camera_id)
+    classes_file = root / "classes.json"
+    classes = json.loads(classes_file.read_text()).get("classes", []) if classes_file.exists() else []
+    if not classes:
+        raise HTTPException(status_code=400, detail="Define training classes before exporting.")
+    annotation_dir, image_dir = root / "annotations", root / "images"
+    if not annotation_dir.exists() or not image_dir.exists():
+        raise HTTPException(status_code=400, detail="Prepare LabelMe frames and import annotations first.")
+    dataset = Path(DATA_DIR) / "datasets" / "yolo" / f"camera_{camera_id}"
+    for split in ("train", "val"):
+        (dataset / "images" / split).mkdir(parents=True, exist_ok=True)
+        (dataset / "labels" / split).mkdir(parents=True, exist_ok=True)
+    exported = skipped = 0
+    for index, annotation_path in enumerate(sorted(annotation_dir.glob("*.json"))):
+        annotation = json.loads(annotation_path.read_text())
+        image_name = _safe_filename(str(annotation.get("imagePath", "")))
+        source = image_dir / image_name
+        if not source.exists():
+            skipped += 1; continue
+        width, height = annotation.get("imageWidth"), annotation.get("imageHeight")
+        if not width or not height:
+            skipped += 1; continue
+        lines = []
+        for shape in annotation.get("shapes", []):
+            label = str(shape.get("label", "")).strip()
+            if label not in classes: continue
+            points = shape.get("points", [])
+            if len(points) < 2: continue
+            xs, ys = [float(p[0]) for p in points], [float(p[1]) for p in points]
+            x1, x2 = max(0, min(xs)), min(float(width), max(xs)); y1, y2 = max(0, min(ys)), min(float(height), max(ys))
+            if x2 <= x1 or y2 <= y1: continue
+            lines.append(f"{classes.index(label)} {(x1+x2)/2/width:.6f} {(y1+y2)/2/height:.6f} {(x2-x1)/width:.6f} {(y2-y1)/height:.6f}")
+        split = "val" if index % 5 == 0 else "train"
+        shutil.copy2(source, dataset / "images" / split / image_name)
+        (dataset / "labels" / split / f"{Path(image_name).stem}.txt").write_text("\n".join(lines))
+        exported += 1
+    # This file is consumed in the worker container, so use the shared absolute
+    # /data path rather than a path relative to Ultralytics' working directory.
+    (dataset / "data.yaml").write_text(f"path: {dataset}\ntrain: images/train\nval: images/val\nnames:\n" + "\n".join(f"  {i}: {name}" for i, name in enumerate(classes)) + "\n")
+    return {"status": "exported", "exported_images": exported, "skipped_images": skipped, "dataset_directory": str(dataset), "data_yaml": str(dataset / "data.yaml")}
+
+@app.get("/cameras/{camera_id}/yolo-models")
+def list_yolo_models(camera_id: int, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    directory = _camera_model_dir(camera_id); marker = directory / "active_model.json"
+    active = json.loads(marker.read_text()).get("filename") if marker.exists() else None
+    weights = [{"filename": p.name, "size_bytes": p.stat().st_size, "modified_at": datetime.datetime.fromtimestamp(p.stat().st_mtime).isoformat()} for p in directory.iterdir() if p.is_file() and p.suffix.lower() in VALID_WEIGHT_EXTENSIONS]
+    archives = [{"filename": p.name, "archived_at": datetime.datetime.fromtimestamp(p.stat().st_mtime).isoformat()} for p in (directory / "archive").iterdir() if (directory / "archive").exists() and p.is_file() and p.suffix.lower() in VALID_WEIGHT_EXTENSIONS] if (directory / "archive").exists() else []
+    weights = sorted(weights, key=lambda item: item["modified_at"], reverse=True)
+    preferred = next((item["filename"] for item in weights if "best" in item["filename"].lower()), weights[0]["filename"] if weights else None)
+    return {"directory": str(directory), "active": active, "inference_model": active or preferred or "default/yolov8n.pt", "weights": weights, "archives": sorted(archives, key=lambda item: item["archived_at"], reverse=True)}
+
+@app.get("/yolo-base-models")
+def list_yolo_base_models(user=Depends(require_user)):
+    YOLO_BASE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    return {"directory": str(YOLO_BASE_MODELS_DIR), "models": sorted(p.name for p in YOLO_BASE_MODELS_DIR.iterdir() if p.is_file() and p.suffix.lower() in VALID_WEIGHT_EXTENSIONS)}
+
+@app.post("/yolo-base-models/upload")
+def upload_yolo_base_model(payload: ModelUploadRequest, user=Depends(require_user)):
+    YOLO_BASE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    filename = _safe_filename(payload.filename)
+    if Path(filename).suffix.lower() not in VALID_WEIGHT_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Upload .pt, .onnx, or .engine model weights.")
+    try: content = base64.b64decode(payload.content_base64, validate=True)
+    except Exception: raise HTTPException(status_code=400, detail="Invalid model upload.")
+    if not content or len(content) > 2 * 1024 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Model file is empty or exceeds the 2 GB limit.")
+    (YOLO_BASE_MODELS_DIR / filename).write_bytes(content)
+    return {"status": "uploaded", "filename": filename}
+
+@app.post("/cameras/{camera_id}/yolo-models/train")
+def train_yolo_model(camera_id: int, payload: YoloTrainingRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    if not db.query(models.Camera).filter(models.Camera.id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Camera not found")
+    base_model = _safe_filename(payload.base_model)
+    if not (YOLO_BASE_MODELS_DIR / base_model).is_file():
+        raise HTTPException(status_code=404, detail="Choose an uploaded base model first.")
+    data_yaml = Path(DATA_DIR) / "datasets" / "yolo" / f"camera_{camera_id}" / "data.yaml"
+    if not data_yaml.is_file():
+        raise HTTPException(status_code=400, detail="Export the YOLO dataset before training.")
+    task = celery_client.send_task("tasks.train_yolo_model", args=[camera_id, str(YOLO_BASE_MODELS_DIR / base_model), str(data_yaml), payload.epochs, payload.image_size])
+    return {"status": "queued", "task_id": task.id, "message": "YOLO training has started in the background. Refresh this page after it completes to activate best.pt."}
+
+@app.get("/yolo-training-jobs/{task_id}")
+def yolo_training_status(task_id: str, user=Depends(require_user)):
+    task = celery_client.AsyncResult(task_id)
+    log_path = Path(DATA_DIR) / "training_jobs" / f"{_safe_filename(task_id)}.log"
+    # Return only the tail to keep polling cheap even for verbose Ultralytics runs.
+    log = log_path.read_text(encoding="utf-8", errors="replace")[-24000:] if log_path.exists() else "Waiting for a worker to start the job…"
+    return {"task_id": task_id, "state": task.state, "result": task.result if task.successful() else None, "error": str(task.result) if task.failed() else None, "log": log}
+
+@app.post("/cameras/{camera_id}/yolo-models/activate")
+def activate_yolo_model(camera_id: int, payload: ModelActionRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    directory = _camera_model_dir(camera_id); filename = _safe_filename(payload.filename)
+    if not (directory / filename).is_file() or Path(filename).suffix.lower() not in VALID_WEIGHT_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Model weights were not found in this camera directory.")
+    (directory / "active_model.json").write_text(json.dumps({"filename": filename, "activated_at": datetime.datetime.utcnow().isoformat()}))
+    return {"status": "active", "filename": filename, "restart_required": True}
+
+@app.post("/cameras/{camera_id}/yolo-models/upload")
+def upload_yolo_model(camera_id: int, payload: ModelUploadRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    directory = _camera_model_dir(camera_id); filename = _safe_filename(payload.filename)
+    if Path(filename).suffix.lower() not in VALID_WEIGHT_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Upload .pt, .onnx, or .engine model weights.")
+    try:
+        content = base64.b64decode(payload.content_base64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid model upload.")
+    if not content or len(content) > 2 * 1024 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Model file is empty or exceeds the 2 GB limit.")
+    (directory / filename).write_bytes(content)
+    return {"status": "uploaded", "filename": filename, "size_bytes": len(content)}
+
+@app.post("/cameras/{camera_id}/yolo-models/archive")
+def archive_yolo_model(camera_id: int, payload: ModelActionRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+    directory = _camera_model_dir(camera_id); filename = _safe_filename(payload.filename); source = directory / filename
+    if not source.is_file(): raise HTTPException(status_code=404, detail="Model weights were not found.")
+    archive = directory / "archive"; archive.mkdir(exist_ok=True)
+    destination = archive / f"{datetime.datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{filename}"
+    shutil.move(str(source), str(destination))
+    return {"status": "archived", "filename": destination.name}
 ####
 import os
 import shutil

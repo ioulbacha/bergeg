@@ -1,0 +1,136 @@
+{
+  "version": "7.11.1",
+  "flags": {},
+  "shapes": [
+    {
+      "label": "car",
+      "points": [
+        [
+          259.9557195324116,
+          162.86346858660858
+        ],
+        [
+          278.55350550478124,
+          183.05535049946704
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          263.6752767268855,
+          149.0479704357054
+        ],
+        [
+          280.1476014452701,
+          165.52029515408995
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          265.8007379808706,
+          141.07749073326124
+        ],
+        [
+          279.0848708182775,
+          150.6420663761942
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          267.39483392135946,
+          128.8560885228469
+        ],
+        [
+          280.1476014452701,
+          142.67158667375008
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          270.0516604888408,
+          120.88560882040277
+        ],
+        [
+          279.0848708182775,
+          130.45018446333575
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          272.7084870563222,
+          108.13284129649215
+        ],
+        [
+          279.6162361317738,
+          117.69741693942511
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "car",
+      "points": [
+        [
+          273.7712176833148,
+          98.0369003400629
+        ],
+        [
+          280.1476014452701,
+          106.00738004250705
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "cam_1_20261130_010917_768916_raw.jpg",
+  "imageData": null,
+  "imageHeight": 288,
+  "imageWidth": 352
+}

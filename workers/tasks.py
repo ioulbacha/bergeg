@@ -1,4 +1,6 @@
 import datetime
+import contextlib
+import functools
 import json
 import os
 import sys
@@ -12,6 +14,7 @@ SCRAPE_INTERVAL_SECONDS = max(1, int(os.getenv("SCRAPE_INTERVAL_SECONDS", "60"))
 # --- FIX FOR PYTORCH 2.6+ WEIGHTS_ONLY PICKLE ERROR ---
 import torch
 import torch.nn as nn
+from ultralytics import YOLO
 
 try:
     import ultralytics.nn.tasks
@@ -131,7 +134,7 @@ class Camera(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
-celery_app = Celery("tasks", broker=os.getenv("REDIS_URL", "redis://redis:6379/0"))
+celery_app = Celery("tasks", broker=os.getenv("REDIS_URL", "redis://redis:6379/0"), backend=os.getenv("REDIS_URL", "redis://redis:6379/0"))
 app = celery_app
 
 
@@ -177,6 +180,24 @@ def append_to_mapping_registry(frame_id, frame_metadata, mapping_file_path=MAPPI
         os.replace(temp_file, mapping_file_path)
     except Exception as e:
         print(f"Failed to update metadata registry: {e}")
+
+
+def append_pipeline_state(state, state_file_path):
+    """Maintain a per-camera, chronological state ledger for visualisation."""
+    try:
+        states = []
+        if os.path.exists(state_file_path):
+            with open(state_file_path, "r") as file:
+                states = json.load(file)
+        states.append(state)
+        # Bound the dashboard ledger while retaining a useful recent history.
+        states = states[-1000:]
+        temp_file = state_file_path + ".tmp"
+        with open(temp_file, "w") as file:
+            json.dump(states, file, indent=2)
+        os.replace(temp_file, state_file_path)
+    except Exception as error:
+        print(f"Failed to update pipeline state ledger: {error}", flush=True)
 
 
 def draw_bounding_boxes(frame, boxes):
@@ -364,14 +385,83 @@ class ParkingAreaMask:
             return None
 
 
-def colored_mask_preview(frame, mask, color):
-    """Tint mask pixels for review without destroying the underlying image."""
+def colored_mask_preview(frame, mask, color, style="normal"):
+    """Tint mask pixels, or the inverse/background, for operator review only."""
     preview = frame.copy()
     if mask is not None:
         overlay = frame.copy()
-        overlay[mask > 0] = color
+        color_area = mask == 0 if style == "inverted" else mask > 0
+        overlay[color_area] = color
         preview = cv2.addWeighted(frame, 0.55, overlay, 0.45, 0)
     return preview
+
+
+def mask_polygons(mask):
+    """Represent a binary stage as its actual contour polygons for the UI."""
+    if mask is None:
+        return []
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    polygons = []
+    for contour in contours:
+        if cv2.contourArea(contour) < 25:
+            continue
+        simplified = cv2.approxPolyDP(contour, 1.5, True).reshape(-1, 2)
+        if len(simplified) >= 3:
+            polygons.append({"points": [[int(x), int(y)] for x, y in simplified]})
+    return polygons
+
+
+def detection_polygons(detections):
+    return [{**item, "points": [[int(item["box"][0]), int(item["box"][1])], [int(item["box"][2]), int(item["box"][1])], [int(item["box"][2]), int(item["box"][3])], [int(item["box"][0]), int(item["box"][3])]]} for item in detections]
+
+
+@celery_app.task(bind=True, name="tasks.train_yolo_model")
+def train_yolo_model(self, camera_id: int, base_model_path: str, data_yaml: str, epochs: int, image_size: int):
+    """Fine-tune an uploaded base model and register the resulting best weights."""
+    if not os.path.isfile(base_model_path):
+        raise FileNotFoundError(f"Base model not found: {base_model_path}")
+    if not os.path.isfile(data_yaml):
+        raise FileNotFoundError(f"Dataset definition not found: {data_yaml}")
+    camera_dir = os.path.join(YOLO_MODELS_DIR, f"camera_{camera_id}")
+    runs_dir = os.path.join(camera_dir, "runs")
+    make_dir_accessible(camera_dir); make_dir_accessible(runs_dir)
+    run_name = f"finetune_{datetime.datetime.utcnow().strftime('%Y%m%d_%H%M%S')}"
+    log_dir = os.path.join(DATA_ROOT, "training_jobs")
+    make_dir_accessible(log_dir)
+    log_path = os.path.join(log_dir, f"{self.request.id}.log")
+    class _LiveLog:
+        def __init__(self, file): self.file = file
+        def write(self, value): self.file.write(value); self.file.flush(); return len(value)
+        def flush(self): self.file.flush()
+    with open(log_path, "w", encoding="utf-8") as log:
+        log.write(f"Training queued for camera {camera_id}\nBase model: {base_model_path}\nDataset: {data_yaml}\nEpochs: {epochs}; image size: {image_size}\n\n")
+        log.flush()
+        try:
+            stream = _LiveLog(log)
+            with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+                # Ultralytics 8.1 calls torch.load without this argument; PyTorch
+                # 2.6 changed its default to weights_only=True. Base models here
+                # are operator-uploaded, so match the inference loader behaviour.
+                original_torch_load = torch.load
+                torch.load = functools.partial(original_torch_load, weights_only=False)
+                try:
+                    model = YOLO(base_model_path)
+                    model.train(data=data_yaml, epochs=epochs, imgsz=image_size, project=runs_dir, name=run_name, exist_ok=False)
+                finally:
+                    torch.load = original_torch_load
+        except Exception as exc:
+            log.write(f"\nTRAINING FAILED: {exc}\n")
+            raise
+    best_path = os.path.join(runs_dir, run_name, "weights", "best.pt")
+    if not os.path.isfile(best_path):
+        raise RuntimeError("Training completed without producing best.pt")
+    registered_name = f"{run_name}_best.pt"
+    registered_path = os.path.join(camera_dir, registered_name)
+    import shutil
+    shutil.copy2(best_path, registered_path)
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(f"\nTRAINING COMPLETE\nRegistered model: {registered_path}\n")
+    return {"camera_id": camera_id, "model": registered_name, "path": registered_path}
 
 
 @celery_app.task(bind=True)
@@ -450,14 +540,35 @@ def process_video_stream(self, camera_id: int, url: str):
                     config = json.loads(redis_client.get(f"camera:{camera_id}:pipeline_config") or "{}")
                     average_frames = int(config.get("temporal_average_frames", 12))
                     presence_ratio = float(config.get("temporal_presence_ratio", 0.7))
-                    detection_input = config.get("detection_input", "raw")
+                    # Detection is deliberately restricted to an object mask:
+                    # either the immediate SegFormer mask or its temporal average.
+                    # Legacy/raw values are coerced below rather than allowing YOLO
+                    # to receive a coloured stage preview or an unmasked image.
+                    detection_input = config.get("detection_input", "averaged")
                     annotated_parking_mask = parking_area_mask.for_frame(frame.shape)
                     use_labelme = bool(config.get("labelme_mask_enabled", True)) and annotated_parking_mask is not None
-                    labelme_preview = colored_mask_preview(frame, annotated_parking_mask if use_labelme else None, (255, 180, 0))
-                    segformer_input = labelme_preview if use_labelme and config.get("segformer_input", "labelme") == "labelme" else frame
+                    # "labelme" denotes this stage's own completed output.
+                    labelme_preview = (colored_mask_preview(frame, annotated_parking_mask if use_labelme else None, (255, 180, 0), config.get("labelme_mask_style", "normal"))
+                        if config.get("labelme_visualization_input", "labelme") == "labelme" else frame.copy())
+                    use_labelme_as_segformer_input = use_labelme and config.get("segformer_input", "labelme") == "labelme"
+                    # This is the actual model input, not the colorful review
+                    # image.  Passing traffic and every other non-parking pixel
+                    # are blacked out before SegFormer/Mask2Former inference.
+                    segformer_input = cv2.bitwise_and(frame, frame, mask=annotated_parking_mask) if use_labelme_as_segformer_input else frame
+                    segformer_visualization_input = config.get("segformer_visualization_input", "segformer")
+                    segformer_preview_base = labelme_preview if segformer_visualization_input == "labelme" and use_labelme else frame
                     if preprocessor and config.get("segformer_enabled", True):
-                        vehicle_mask = preprocessor.generate_mask(segformer_input)
-                        segformer_masked = preprocessor.apply_mask(frame, vehicle_mask)
+                        preprocessor.night_start = datetime.datetime.strptime(config.get("night_start", "18:00"), "%H:%M").time()
+                        preprocessor.night_end = datetime.datetime.strptime(config.get("night_end", "06:00"), "%H:%M").time()
+                        preprocessor.night_gamma = float(config.get("night_gamma", 0.72))
+                        preprocessor.night_clahe_clip = float(config.get("night_clahe_clip", 2.0))
+                        preprocessor.auto_dark_luma_threshold = config.get("auto_dark_luma_threshold", 45.0)
+                        vehicle_mask = preprocessor.generate_mask(segformer_input, frame_name=f"{camera_id}_{current_dt.strftime('%Y%m%d_%H%M%S')}", sample_time=current_dt.time())
+                        # Keep the selected stage as the visible base and tint only
+                        # SegFormer vehicle pixels.  This deliberately avoids the
+                        # old inverted/background overlay: empty LabelMe parking
+                        # pixels remain visible for the occupancy comparison.
+                        segformer_masked = colored_mask_preview(segformer_preview_base, vehicle_mask, (0, 0, 255), config.get("segformer_mask_style", "normal"))
                     else:
                         vehicle_mask = np.zeros(frame.shape[:2], dtype=np.uint8)
                         segformer_masked = frame.copy()
@@ -468,14 +579,29 @@ def process_video_stream(self, camera_id: int, url: str):
                     occupied_pixels = int(cv2.countNonZero(vehicle_mask)) if use_labelme and config.get("segformer_enabled", True) else 0
                     occupancy = {"parking_pixels": parking_pixels, "occupied_pixels": occupied_pixels, "empty_pixels": max(0, parking_pixels - occupied_pixels), "rate": round(occupied_pixels / parking_pixels, 4) if parking_pixels else None}
 
-                    binary_mask = temporal_averager.update(vehicle_mask, average_frames, presence_ratio)
-                    averaged_preview = colored_mask_preview(frame, binary_mask, (60, 210, 80))
-                    stage_frames = {"raw": frame, "labelme": labelme_preview, "segformer": segformer_masked, "averaged": averaged_preview}
-                    stage_masks = {"raw": None, "labelme": annotated_parking_mask if use_labelme else None, "segformer": vehicle_mask, "averaged": binary_mask}
+                    pre_average_frames = {"raw": frame, "labelme": labelme_preview, "segformer": segformer_masked}
+                    pre_average_masks = {"raw": np.full(frame.shape[:2], 255, dtype=np.uint8), "labelme": annotated_parking_mask if use_labelme else np.zeros(frame.shape[:2], dtype=np.uint8), "segformer": vehicle_mask}
+                    average_input = config.get("temporal_average_input", "segformer")
+                    average_visualization_input = config.get("temporal_average_visualization_input", "averaged")
+                    average_mask = pre_average_masks.get(average_input, vehicle_mask)
+                    binary_mask = temporal_averager.update(average_mask, average_frames, presence_ratio)
+                    # "averaged" is this stage's output, so use raw as its
+                    # non-circular base while drawing the average mask itself.
+                    average_preview_base = pre_average_frames.get(average_visualization_input, frame) if average_visualization_input != "averaged" else frame
+                    averaged_preview = colored_mask_preview(average_preview_base, binary_mask, (60, 210, 80), config.get("temporal_average_mask_style", "normal"))
+                    stage_frames = {**pre_average_frames, "averaged": averaged_preview}
+                    stage_masks = {**pre_average_masks, "averaged": binary_mask}
                     if not config.get("temporal_average_enabled", True):
                         stage_frames["averaged"], stage_masks["averaged"] = segformer_masked, vehicle_mask
-                    detector_frame = stage_frames.get(detection_input, frame)
-                    detector_mask = stage_masks.get(detection_input)
+                    if detection_input not in {"segformer", "averaged"}:
+                        detection_input = "averaged" if config.get("temporal_average_enabled", True) else "segformer"
+                    detector_mask = stage_masks.get(detection_input, vehicle_mask)
+                    # Stage previews are coloured only for the operator UI. YOLO
+                    # sees original pixels on detected objects and a strongly
+                    # blurred background everywhere else. This preserves vehicle
+                    # detail without teaching the model the red/green overlays.
+                    blurred_background = cv2.GaussianBlur(frame, (0, 0), sigmaX=15, sigmaY=15)
+                    detector_frame = np.where((detector_mask > 0)[..., None], frame, blurred_background)
 
                     detections = (
                         detector.detect_and_track_vehicles(
@@ -505,11 +631,13 @@ def process_video_stream(self, camera_id: int, url: str):
                     masked_path = os.path.join(camera_masked_dir, f"{frame_uid}_masked.jpg")
                     averaged_path = os.path.join(camera_averaged_dir, f"{frame_uid}_averaged.jpg")
                     result_path = os.path.join(camera_results_dir, f"{frame_uid}_results.jpg")
+                    visualization_json_path = os.path.join(camera_vis_dir, f"{frame_uid}_visualization.json")
                     mapping_path = os.path.join(
                         camera_mapping_dir, f"{camera.id}_mapping.json"
                     )
 
-                    visual_source = stage_frames.get(config.get("visualization_input", "averaged"), averaged_preview)
+                    visualization_input = config.get("visualization_input", "results")
+                    visual_source = stage_frames.get(visualization_input, frame) if visualization_input != "results" else frame
                     annotated_frame = draw_bounding_boxes(visual_source, all_boxes)
 
                     cv2.imwrite(raw_path, frame)
@@ -517,6 +645,18 @@ def process_video_stream(self, camera_id: int, url: str):
                     cv2.imwrite(masked_path, segformer_masked)
                     cv2.imwrite(averaged_path, averaged_preview)
                     cv2.imwrite(result_path, annotated_frame)
+                    visualization_payload = {
+                        "frame_id": frame_uid,
+                        "timestamp": current_dt.isoformat(),
+                        "stages": {
+                            "labelme": {"color": "#ffb400", "polygons": mask_polygons(annotated_parking_mask if use_labelme else None)},
+                            "segformer": {"color": "#ff3b30", "polygons": mask_polygons(vehicle_mask)},
+                            "averaged": {"color": "#3cd270", "polygons": mask_polygons(binary_mask)},
+                            "detections": {"color": "#39ff88", "polygons": detection_polygons(all_boxes)},
+                        },
+                    }
+                    with open(visualization_json_path, "w") as visualization_file:
+                        json.dump(visualization_payload, visualization_file, indent=2)
 
                     for p in (raw_path, labelme_path, masked_path, averaged_path, result_path):
                         try:
@@ -543,6 +683,7 @@ def process_video_stream(self, camera_id: int, url: str):
                             "masked": os.path.relpath(masked_path, DATA_ROOT),
                             "averaged": os.path.relpath(averaged_path, DATA_ROOT),
                             "results": os.path.relpath(result_path, DATA_ROOT),
+                            "visualization": os.path.relpath(visualization_json_path, DATA_ROOT),
                         },
                         "detections": all_boxes,
                         "tracking_metrics": frame_metrics,
@@ -568,9 +709,31 @@ def process_video_stream(self, camera_id: int, url: str):
 
                     meta_payload["file_paths"].update(vis_paths)
                     meta_payload["vehicle_count_filtered"] = len(filtered_detections)
+                    average_mask_pixels = int(cv2.countNonZero(binary_mask))
+                    state = {
+                        "frame_id": frame_uid,
+                        "timestamp": current_dt.isoformat(),
+                        "occupancy": occupancy,
+                        "average_mask": {
+                            "enabled": bool(config.get("temporal_average_enabled", True)),
+                            "input": average_input,
+                            "pixels": average_mask_pixels,
+                            "frame_ratio": round(average_mask_pixels / (frame.shape[0] * frame.shape[1]), 4),
+                            "window_frames": average_frames,
+                            "presence_ratio": presence_ratio,
+                        },
+                        "detection": {
+                            "input": detection_input,
+                            "vehicle_count": detections.get("vehicle_count", 0),
+                            "persistent_vehicle_count": len(filtered_detections),
+                            "average_confidence": round(sum(float(item.get("confidence", 0)) for item in all_boxes) / len(all_boxes), 3) if all_boxes else 0,
+                        },
+                    }
+                    meta_payload["pipeline_state"] = state
                     append_to_mapping_registry(
                         frame_uid, meta_payload, mapping_file_path=mapping_path
                     )
+                    append_pipeline_state(state, os.path.join(camera_vis_dir, "frame_states.json"))
 
                     elapsed_hours = (time.time() - start_time) / 3600.0
                     camera.hours_recorded += elapsed_hours

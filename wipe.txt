@@ -1,9 +1,15 @@
 docker compose down -v --remove-orphans
 docker system prune -f
 cd data
-rm -rf labelme/* masked/* raw/* results/* mapping/* visualisation/*
+rm -rf labelme/* masked/* raw/* results/* mapping/* visualisation/* labelme_visualisation/* labelme/* averaged/*
 cd ..
+cd data
+docker compose up -dat
+MSYS_NO_PATHCONV=1 docker compose exec -u 0 labelme_workspace chmod -R 777 /data/labelme
 
+
+rm -rf labelme_visualisation/camera_1/* 
+cd ..
 docker compose up -d
 cd ..
 rm -rf labelme/* masked/* raw/* results/* mapping/*

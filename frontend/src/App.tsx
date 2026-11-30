@@ -4,10 +4,12 @@ import { Activity, Camera, Check, Eye, LogOut, Pause, Play, Plus, ShieldCheck, S
 const API = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000'
 type CameraItem = { id:number; name:string; url:string; status:string; hours_recorded:number }
 type Detection = { visit_id?:string; track_id?:number|null; box:number[]; confidence:number; class:string }
-type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; averaged?:string; results?:string; occupancy?:{parking_pixels:number;occupied_pixels:number;empty_pixels:number;rate:number|null}; detections?:Detection[] }
+type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; averaged?:string; results?:string; visualization?:string; occupancy?:{parking_pixels:number;occupied_pixels:number;empty_pixels:number;rate:number|null}; detections?:Detection[] }
 type Summary = { frame_count:number; detections:number; avg_confidence:number; tracked_vehicles:number }
+type PipelineState = { occupancy?:{parking_pixels:number;occupied_pixels:number;empty_pixels:number;rate:number|null}; average_mask?:{enabled:boolean;input:string;pixels:number;frame_ratio:number;window_frames:number;presence_ratio:number}; detection?:{input:string;vehicle_count:number;persistent_vehicle_count:number;average_confidence:number} }
+type TimedPipelineState = PipelineState & { timestamp?:string }
 type PipelineSettings = { max_concurrent_cameras:number }
-type CameraPipelineSettings = { detection_threshold:number; labelme_mask_enabled:boolean; segformer_enabled:boolean; segformer_input:'raw'|'labelme'; temporal_average_enabled:boolean; temporal_average_frames:number; temporal_presence_ratio:number; detection_input:'raw'|'labelme'|'segformer'|'averaged'; visualization_input:'raw'|'labelme'|'segformer'|'averaged' }
+type CameraPipelineSettings = { detection_threshold:number; labelme_mask_enabled:boolean; labelme_mask_style:'normal'|'inverted'; labelme_visualization_input:'raw'|'labelme'; segformer_enabled:boolean; segformer_input:'raw'|'labelme'; segformer_visualization_input:'raw'|'labelme'|'segformer'; segformer_mask_style:'normal'|'inverted'; temporal_average_enabled:boolean; temporal_average_input:'raw'|'labelme'|'segformer'; temporal_average_visualization_input:'raw'|'labelme'|'segformer'|'averaged'; temporal_average_mask_style:'normal'|'inverted'; temporal_average_frames:number; temporal_presence_ratio:number; detection_input:'raw'|'labelme'|'segformer'|'averaged'; visualization_input:'raw'|'labelme'|'segformer'|'averaged'|'results'; ground_plane_image_points:number[][]; ground_plane_world_points:number[][]; night_start:string; night_end:string; night_gamma:number; night_clahe_clip:number; auto_dark_luma_threshold:number|null }
 type Visit = { visit_id:string; class:string; frames_present:number; frames_captured:number; coverage_ratio:number; observed_stay_seconds:number }
 
 async function request(path:string, method='GET', body?:unknown) {
@@ -102,13 +104,13 @@ function InspectionPanel({frames,visits,api}:{frames:Frame[];visits:Visit[];api:
 </div>
 }
 function InspectionWorkflow({frames,api}:{frames:Frame[];api:string}) {
-  const [index,setIndex]=useState(0), [playing,setPlaying]=useState(false), [lookback,setLookback]=useState(12), [required,setRequired]=useState(3)
+  const [index,setIndex]=useState(0), [playing,setPlaying]=useState(false), [lookback,setLookback]=useState(12), [required,setRequired]=useState(3), [rangeStart,setRangeStart]=useState(0), [rangeEnd,setRangeEnd]=useState(0), [layer,setLayer]=useState<'raw'|'labelme'|'masked'|'averaged'|'results'>('averaged')
   const canvas=useRef<HTMLCanvasElement>(null)
-  useEffect(()=>setIndex(Math.max(0,frames.length-1)),[frames.length])
-  useEffect(()=>{if(!playing||frames.length<2)return;const timer=window.setInterval(()=>setIndex(i=>(i+1)%frames.length),1200);return()=>window.clearInterval(timer)},[playing,frames.length])
+  useEffect(()=>{const last=Math.max(0,frames.length-1);setIndex(last);setRangeStart(0);setRangeEnd(last)},[frames.length])
+  useEffect(()=>{if(!playing||rangeEnd<=rangeStart)return;const timer=window.setInterval(()=>setIndex(i=>i>=rangeEnd?rangeStart:i+1),1200);return()=>window.clearInterval(timer)},[playing,rangeStart,rangeEnd])
   const frame=frames[index]
   const accepted=useMemo(()=>{const counts=new Map<string,number>();frames.slice(Math.max(0,index-lookback+1),index+1).forEach(item=>(item.detections||[]).forEach(det=>{if(det.visit_id)counts.set(det.visit_id,(counts.get(det.visit_id)||0)+1)}));return new Set([...counts].filter(([,count])=>count>=required).map(([id])=>id))},[frames,index,lookback,required])
-  useEffect(()=>{if(!frame||!canvas.current)return;const image=new Image();image.onload=()=>{const context=canvas.current!.getContext('2d')!;canvas.current!.width=image.naturalWidth;canvas.current!.height=image.naturalHeight;context.drawImage(image,0,0);(frame.detections||[]).filter(det=>det.visit_id&&accepted.has(det.visit_id)).forEach(det=>{const [x1,y1,x2,y2]=det.box;context.strokeStyle='#39ff88';context.lineWidth=2;context.strokeRect(x1,y1,x2-x1,y2-y1);context.fillStyle='#071018';context.fillRect(x1,Math.max(0,y1-20),150,20);context.fillStyle='#39ff88';context.font='12px sans-serif';context.fillText(`${det.visit_id} ${det.confidence.toFixed(2)}`,x1+3,Math.max(13,y1-6))})};image.src=`${api}${frame.averaged || frame.masked || frame.raw}`},[frame,accepted,api])
+  useEffect(()=>{if(!frame||!canvas.current)return;const image=new Image();image.onload=()=>{const context=canvas.current!.getContext('2d')!;canvas.current!.width=image.naturalWidth;canvas.current!.height=image.naturalHeight;context.drawImage(image,0,0);if(layer!=='results')(frame.detections||[]).filter(det=>det.visit_id&&accepted.has(det.visit_id)).forEach(det=>{const [x1,y1,x2,y2]=det.box;context.strokeStyle='#39ff88';context.lineWidth=2;context.strokeRect(x1,y1,x2-x1,y2-y1);context.fillStyle='#071018';context.fillRect(x1,Math.max(0,y1-20),150,20);context.fillStyle='#39ff88';context.font='12px sans-serif';context.fillText(`${det.visit_id} ${det.confidence.toFixed(2)}`,x1+3,Math.max(13,y1-6))})};image.src=`${api}${frame[layer] || frame.raw}`},[frame,accepted,api,layer])
   if(!frame)return <div className="rounded-xl border border-line p-10 text-center text-slate-400">No saved frames are available for this camera yet.</div>
   return <section className="rounded-xl border border-line bg-panel p-4">
 <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
@@ -121,13 +123,44 @@ function InspectionWorkflow({frames,api}:{frames:Frame[];api:string}) {
 </label>
 <label className="text-xs text-slate-400">Required frames<input type="number" min="2" max="50" value={required} onChange={e=>setRequired(Number(e.target.value))} className="mt-1 block w-24 rounded border border-line bg-ink p-2 text-sm text-white"/>
 </label>
+<label className="text-xs text-slate-400">Playback layer<select value={layer} onChange={e=>setLayer(e.target.value as typeof layer)} className="mt-1 block rounded border border-line bg-ink p-2 text-sm text-white">
+<option value="raw">Raw frame</option>
+<option value="labelme">LabelMe mask</option>
+<option value="masked">SegFormer result</option>
+<option value="averaged">Averaged result</option>
+<option value="results">Detection result</option>
+</select>
+</label>
 <button onClick={()=>setPlaying(!playing)} className="rounded-lg bg-accent px-4 py-2 font-semibold text-ink">{playing?'Pause':'Play'}</button>
 </div>
 </div>
 <canvas ref={canvas} className="max-h-[70vh] w-full rounded-lg bg-ink object-contain"/>
 <div className="mt-4 flex items-center gap-3">
 <span className="text-sm text-slate-400">{index+1}/{frames.length} · {accepted.size} stable visits</span>
-<input className="w-full accent-[#44d7b6]" type="range" min="0" max={frames.length-1} value={index} onChange={e=>{setPlaying(false);setIndex(Number(e.target.value))}}/>
+<input className="w-full accent-[#44d7b6]" type="range" min={rangeStart} max={rangeEnd} value={index} onChange={e=>{setPlaying(false);setIndex(Number(e.target.value))}}/>
+</div>
+<div className="mt-4 grid gap-3 rounded-lg border border-line bg-ink p-3 md:grid-cols-2">
+<label className="text-xs text-slate-400">Collection start: {rangeStart+1}<input className="mt-1 block w-full accent-[#44d7b6]" type="range" min="0" max={rangeEnd} value={rangeStart} onChange={e=>{const value=Number(e.target.value);setRangeStart(value);if(index<value)setIndex(value)}}/>
+</label>
+<label className="text-xs text-slate-400">Collection end: {rangeEnd+1}<input className="mt-1 block w-full accent-[#44d7b6]" type="range" min={rangeStart} max={frames.length-1} value={rangeEnd} onChange={e=>{const value=Number(e.target.value);setRangeEnd(value);if(index>value)setIndex(value)}}/>
+</label>
+</div>
+<div className="mt-4 grid gap-2 text-xs sm:grid-cols-5">
+<div className="rounded bg-slate-700 p-2">
+<b>Raw</b>
+<br/>Original camera pixels.</div>
+<div className="rounded bg-orange-500/30 p-2">
+<b>LabelMe</b>
+<br/>Orange parking-area overlay.</div>
+<div className="rounded bg-red-500/30 p-2">
+<b>SegFormer</b>
+<br/>Red occupied pixels.</div>
+<div className="rounded bg-emerald-500/30 p-2">
+<b>Average</b>
+<br/>Green persistent pixels.</div>
+<div className="rounded bg-[#39ff88]/20 p-2">
+<b>Detection</b>
+<br/>Green boxes are tracked vehicles.</div>
 </div>
 </section>
 }
@@ -270,19 +303,137 @@ function LabelMeWorkspace({ cameraId }: { cameraId?: number }) {
   )
 }
 
+function YoloTrainingWorkspace({cameraId,cameraName}:{cameraId?:number;cameraName?:string}) {
+  const [classes,setClasses]=useState('car\ntruck\nbus\nmotorcycle'), [workspace,setWorkspace]=useState<any>(), [models,setModels]=useState<any>(), [baseModels,setBaseModels]=useState<any>(), [files,setFiles]=useState<FileList>(), [weight,setWeight]=useState<File>(), [baseWeight,setBaseWeight]=useState<File>(), [baseModel,setBaseModel]=useState(''), [epochs,setEpochs]=useState(50), [imageSize,setImageSize]=useState(640), [job,setJob]=useState<any>(), [message,setMessage]=useState(''), [busy,setBusy]=useState(false)
+  const load=async()=>{if(!cameraId)return;try{const [w,m,b]=await Promise.all([request(`/cameras/${cameraId}/training-workspace`),request(`/cameras/${cameraId}/yolo-models`),request('/yolo-base-models')]);setWorkspace(w);setModels(m);setBaseModels(b);if(!baseModel&&b.models?.[0])setBaseModel(b.models[0]);if(w.classes?.length)setClasses(w.classes.join('\n'))}catch(e){setMessage(e instanceof Error?e.message:'Could not load training workspace.')}}
+  useEffect(()=>{load()},[cameraId])
+  useEffect(()=>{if(!job?.task_id)return;const poll=()=>request(`/yolo-training-jobs/${job.task_id}`).then((next:any)=>{setJob(next);if(next.state==='SUCCESS')load()}).catch(e=>setMessage(e.message));poll();const timer=window.setInterval(poll,3000);return()=>window.clearInterval(timer)},[job?.task_id])
+  const run=async(action:()=>Promise<any>)=>{setBusy(true);try{const data=await action();setMessage(data.message||data.status||'Completed.');await load()}catch(e){setMessage(e instanceof Error?e.message:'Operation failed.')}finally{setBusy(false)}}
+  const saveClasses=()=>run(()=>request(`/cameras/${cameraId}/training-workspace/classes`,'PUT',{classes:classes.split(/[\n,]/).map(value=>value.trim()).filter(Boolean)}))
+  const importAnnotations=()=>run(async()=>{if(!files?.length)throw new Error('Select one or more LabelMe JSON files.');let count=0;for(const file of Array.from(files)){await request(`/cameras/${cameraId}/training-workspace/annotations`,'POST',{annotation:JSON.parse(await file.text())});count++}return {message:`Imported ${count} LabelMe annotations.`}})
+  const upload=()=>run(async()=>{if(!weight)throw new Error('Choose a .pt, .onnx, or .engine file.');const encoded=await weight.arrayBuffer();const bytes=new Uint8Array(encoded);let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return request(`/cameras/${cameraId}/yolo-models/upload`,'POST',{filename:weight.name,content_base64:btoa(binary)})})
+  const uploadBase=()=>run(async()=>{if(!baseWeight)throw new Error('Choose a base model weights file.');const bytes=new Uint8Array(await baseWeight.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));const result=await request('/yolo-base-models/upload','POST',{filename:baseWeight.name,content_base64:btoa(binary)});setBaseModel(baseWeight.name);return result})
+  const startTraining=()=>run(async()=>{const result=await request(`/cameras/${cameraId}/yolo-models/train`,'POST',{base_model:baseModel,epochs,image_size:imageSize});setJob({task_id:result.task_id,state:'PENDING',log:'Waiting for a worker to start the job…'});return result})
+  return <section className="space-y-5 rounded-xl border border-line bg-panel p-6">
+    <div><h2 className="text-xl font-semibold">YOLO training & model registry</h2><p className="mt-1 text-sm text-slate-400">Training assets and deployed weights are isolated for {cameraName||`camera ${cameraId||''}`}. Active models run from <code>models/YOLO/camera_{cameraId}</code>.</p></div>
+    <div className="grid gap-5 lg:grid-cols-2"><div className="rounded-lg border border-line bg-ink p-4"><h3 className="font-medium">1. Define LabelMe classes</h3><p className="mt-1 text-xs text-slate-400">One class per line. Use exactly these labels when drawing boxes or polygons in LabelMe.</p><textarea value={classes} onChange={e=>setClasses(e.target.value)} className="mt-3 h-28 w-full rounded border border-line bg-panel p-2 text-sm"/><button disabled={!cameraId||busy} onClick={saveClasses} className="mt-3 rounded bg-accent px-3 py-2 text-sm font-semibold text-ink disabled:opacity-50">Save classes</button></div>
+    <div className="rounded-lg border border-line bg-ink p-4"><h3 className="font-medium">2. Build training dataset</h3><p className="mt-1 text-xs text-slate-400">Prepare frames in LabelMe, annotate objects with your classes, then import the saved JSON files.</p><input multiple accept="application/json,.json" type="file" onChange={e=>setFiles(e.target.files||undefined)} className="mt-3 block w-full text-sm"/><div className="mt-3 flex flex-wrap gap-2"><button disabled={!cameraId||busy} onClick={importAnnotations} className="rounded border border-accent px-3 py-2 text-sm text-accent disabled:opacity-50">Import annotations</button><button disabled={!cameraId||busy} onClick={()=>run(()=>request(`/cameras/${cameraId}/training-workspace/export-yolo`,'POST'))} className="rounded bg-accent px-3 py-2 text-sm font-semibold text-ink disabled:opacity-50">Export YOLO dataset</button></div><p className="mt-3 text-xs text-slate-400">{workspace?.images||0} frames · {workspace?.annotations||0} annotations · exports a deterministic 80/20 train/val split and <code>data.yaml</code>.</p></div></div>
+    <div className="rounded-lg border border-line bg-ink p-4"><h3 className="font-medium">3. Fine-tune from a base model</h3><p className="mt-1 text-xs text-slate-400">Upload a pretrained YOLO base model once, select it, and start training in the background using the exported dataset.</p><div className="mt-3 flex flex-wrap items-end gap-3"><label className="text-sm">Upload base model<input accept=".pt,.onnx,.engine" type="file" onChange={e=>setBaseWeight(e.target.files?.[0])} className="mt-1 block text-xs"/></label><button disabled={busy} onClick={uploadBase} className="rounded border border-accent px-3 py-2 text-sm text-accent disabled:opacity-50">Save base model</button><label className="text-sm">Base model<select value={baseModel} onChange={e=>setBaseModel(e.target.value)} className="mt-1 block rounded border border-line bg-panel p-2 text-sm">{baseModels?.models?.length?<>{baseModels.models.map((name:string)=><option key={name}>{name}</option>)}</>:<option value="">Upload a base model first</option>}</select></label><label className="text-sm">Epochs<input value={epochs} min="1" max="1000" type="number" onChange={e=>setEpochs(Number(e.target.value))} className="mt-1 block w-20 rounded border border-line bg-panel p-2 text-sm"/></label><label className="text-sm">Image size<input value={imageSize} min="128" step="32" type="number" onChange={e=>setImageSize(Number(e.target.value))} className="mt-1 block w-24 rounded border border-line bg-panel p-2 text-sm"/></label><button disabled={!cameraId||!baseModel||busy} onClick={startTraining} className="rounded bg-accent px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50">Start training</button></div>{job&&<div className="mt-4"><p className="text-sm">Training status: <b className="text-accent">{job.state}</b> <span className="ml-2 text-xs text-slate-400">Job {job.task_id}</span></p><pre className="mt-2 max-h-72 overflow-auto rounded border border-line bg-black p-3 text-xs text-slate-300 whitespace-pre-wrap">{job.log}</pre></div>}</div>
+    <div className="rounded-lg border border-line bg-ink p-4"><div className="flex flex-wrap items-end justify-between gap-3"><div><h3 className="font-medium">4. Camera model lifecycle</h3><p className="mt-1 text-xs text-slate-400">Upload weights or place them directly in the camera directory. Activating a model takes effect when that camera pipeline restarts.</p></div><label className="text-sm">Upload weights<input accept=".pt,.onnx,.engine" type="file" onChange={e=>setWeight(e.target.files?.[0])} className="mt-1 block text-xs"/></label><button disabled={!cameraId||busy} onClick={upload} className="rounded bg-accent px-3 py-2 text-sm font-semibold text-ink disabled:opacity-50">Upload</button></div>
+      <div className="mt-4 grid gap-3 md:grid-cols-2"><div><p className="text-sm font-medium">Available weights</p>{models?.weights?.length?models.weights.map((model:any)=><div key={model.filename} className="mt-2 flex items-center justify-between gap-2 rounded border border-line p-2 text-xs"><span className="truncate">{model.filename}{models.active===model.filename&&<b className="ml-2 text-accent">ACTIVE</b>}</span><span className="flex gap-2"><button onClick={()=>run(()=>request(`/cameras/${cameraId}/yolo-models/activate`,'POST',{filename:model.filename}))} className="text-accent">Activate</button><button onClick={()=>run(()=>request(`/cameras/${cameraId}/yolo-models/archive`,'POST',{filename:model.filename}))} className="text-amber-300">Archive</button></span></div>):<p className="mt-2 text-xs text-slate-400">No weights yet.</p>}</div><div><p className="text-sm font-medium">Archived weights</p>{models?.archives?.length?models.archives.map((model:any)=><p key={model.filename} className="mt-2 rounded border border-line p-2 text-xs text-slate-400">{model.filename}</p>):<p className="mt-2 text-xs text-slate-400">No archived weights.</p>}</div></div></div>
+    {message&&<p className="rounded-lg border border-line bg-ink p-3 text-sm text-slate-300">{message}</p>}
+  </section>
+}
+
+function DetectionResultCard({cameraId,src}:{cameraId?:number;src?:string}) {
+  const [model,setModel]=useState('Loading model…')
+  useEffect(()=>{if(!cameraId)return;request(`/cameras/${cameraId}/yolo-models`).then(data=>setModel(data.inference_model||'default/yolov8n.pt')).catch(()=>setModel('Model unavailable'))},[cameraId])
+  return <article className="overflow-hidden rounded-xl border border-line bg-panel"><div className="p-4 font-medium">Detection result</div>{src?<img className="aspect-video w-full object-cover" src={src}/>:<div className="grid aspect-video place-items-center text-slate-500">No asset yet</div>}<div className="border-t border-line px-4 py-3 text-xs text-slate-400"><span className="text-slate-500">YOLO model in use</span><br/><b className="break-all text-accent">{model}</b></div></article>
+}
+
 function CameraPipelinePanel({cameraId,cameraName}:{cameraId?:number;cameraName?:string}) {
-  const defaults:CameraPipelineSettings={detection_threshold:.25,labelme_mask_enabled:true,segformer_enabled:true,segformer_input:'labelme',temporal_average_enabled:true,temporal_average_frames:12,temporal_presence_ratio:.7,detection_input:'raw',visualization_input:'averaged'}
+  const defaults:CameraPipelineSettings={detection_threshold:.25,labelme_mask_enabled:true,labelme_mask_style:'normal',labelme_visualization_input:'labelme',segformer_enabled:true,segformer_input:'labelme',segformer_visualization_input:'segformer',segformer_mask_style:'normal',temporal_average_enabled:true,temporal_average_input:'segformer',temporal_average_visualization_input:'averaged',temporal_average_mask_style:'normal',temporal_average_frames:12,temporal_presence_ratio:.7,detection_input:'averaged',visualization_input:'results',ground_plane_image_points:[],ground_plane_world_points:[],night_start:'18:00',night_end:'06:00',night_gamma:.72,night_clahe_clip:2,auto_dark_luma_threshold:45}
   const [config,setConfig]=useState<CameraPipelineSettings>(defaults), [saved,setSaved]=useState(false), [error,setError]=useState('')
   useEffect(()=>{if(!cameraId)return;request(`/cameras/${cameraId}/pipeline-config`).then(data=>setConfig(data)).catch(e=>setError(e.message))},[cameraId])
   const save=async(event:React.FormEvent)=>{event.preventDefault();if(!cameraId)return;try{await request(`/cameras/${cameraId}/pipeline-config`,'PUT',config);setSaved(true);window.setTimeout(()=>setSaved(false),2500)}catch(e){setError(e instanceof Error?e.message:'Could not save camera pipeline.')}}
   const inputs=['raw','labelme','segformer','averaged'] as const
-  const select=(label:string,value:string,onChange:(value:any)=>void,options:readonly string[]=inputs)=><label className="text-sm">{label}<select value={value} onChange={e=>onChange(e.target.value)} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2">{options.map(option=><option key={option} value={option}>{option}</option>)}</select></label>
+  const select=(label:string,value:string,onChange:(value:any)=>void,options:readonly string[]=inputs)=>
+<label className="text-sm">{label}<select value={value} onChange={e=>onChange(e.target.value)} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2">{options.map(option=>
+<option key={option} value={option}>{option}</option>)}</select>
+</label>
   if(!cameraId)return <section className="rounded-xl border border-line bg-panel p-6 text-slate-400">Select a camera to configure its pipeline.</section>
-  return <form onSubmit={save} className="space-y-4 rounded-xl border border-line bg-panel p-5"><div><h2 className="text-xl font-semibold">{cameraName ?? `Camera ${cameraId}`} pipeline</h2><p className="text-sm text-slate-400">Each stage receives a selected prior result. Changes apply to the next captured frame.</p></div>{error&&<p className="text-sm text-rose-300">{error}</p>}<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"><section className="rounded-lg border border-line bg-ink p-3"><h3 className="font-medium">1. LabelMe mask</h3><label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={config.labelme_mask_enabled} onChange={e=>setConfig({...config,labelme_mask_enabled:e.target.checked})}/>Use fixed parking-area mask</label><p className="mt-2 text-xs text-slate-400">Produces a colored parking-area preview.</p></section><section className="rounded-lg border border-line bg-ink p-3"><h3 className="font-medium">2. SegFormer</h3><label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label>{select('Input',config.segformer_input,value=>setConfig({...config,segformer_input:value}),['raw','labelme'])}</section><section className="rounded-lg border border-line bg-ink p-3"><h3 className="font-medium">3. Average frames</h3><label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={config.temporal_average_enabled} onChange={e=>setConfig({...config,temporal_average_enabled:e.target.checked})}/>Keep persistent pixels</label><label className="mt-2 block text-sm">Frames<input type="number" min="2" max="200" value={config.temporal_average_frames} onChange={e=>setConfig({...config,temporal_average_frames:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/></label><label className="mt-2 block text-sm">Presence ratio<input type="number" min=".05" max="1" step=".05" value={config.temporal_presence_ratio} onChange={e=>setConfig({...config,temporal_presence_ratio:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/></label></section><section className="rounded-lg border border-line bg-ink p-3"><h3 className="font-medium">4. Detection & results</h3>{select('Detection input',config.detection_input,value=>setConfig({...config,detection_input:value}))}{select('Visualization input',config.visualization_input,value=>setConfig({...config,visualization_input:value}))}<label className="mt-2 block text-sm">Confidence<input type="number" min=".1" max="1" step=".05" value={config.detection_threshold} onChange={e=>setConfig({...config,detection_threshold:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/></label></section></div><button className="rounded-lg bg-accent px-4 py-2 font-semibold text-ink">{saved?'Saved':'Save camera pipeline'}</button></form>
+  return <form onSubmit={save} className="space-y-4 rounded-xl border border-line bg-panel p-5">
+<div>
+<h2 className="text-xl font-semibold">{cameraName ?? `Camera ${cameraId}`} pipeline</h2>
+<p className="text-sm text-slate-400">Each stage receives a selected prior result. Changes apply to the next captured frame.</p>
+</div>{error&&<p className="text-sm text-rose-300">{error}</p>}<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+<section className="rounded-lg border border-line bg-ink p-3">
+<h3 className="font-medium">1. LabelMe mask</h3>
+<label className="mt-2 flex items-center gap-2 text-sm">
+<input type="checkbox" checked={config.labelme_mask_enabled} onChange={e=>setConfig({...config,labelme_mask_enabled:e.target.checked})}/>Use fixed parking-area mask</label>
+{select('Visualization output',config.labelme_visualization_input,value=>setConfig({...config,labelme_visualization_input:value as 'raw'|'labelme'}),['raw','labelme'])}{select('Preview mask',config.labelme_mask_style,value=>setConfig({...config,labelme_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}<p className="mt-2 text-xs text-slate-400">Normal colors the parking mask; inverted colors its surroundings.</p>
+</section>
+<section className="rounded-lg border border-line bg-ink p-3">
+<h3 className="font-medium">2. SegFormer</h3>
+<label className="mt-2 flex items-center gap-2 text-sm">
+<input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label>{select('Model input',config.segformer_input,value=>setConfig({...config,segformer_input:value}),['raw','labelme'])}{select('Visualization output',config.segformer_visualization_input,value=>setConfig({...config,segformer_visualization_input:value as 'raw'|'labelme'|'segformer'}),['raw','labelme','segformer'])}{select('Preview mask',config.segformer_mask_style,value=>setConfig({...config,segformer_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}<div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs">Night starts<input type="time" value={config.night_start} onChange={e=>setConfig({...config,night_start:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="text-xs">Night ends<input type="time" value={config.night_end} onChange={e=>setConfig({...config,night_end:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div><p className="mt-2 text-xs text-slate-400">Night enhancement uses the configured range and dark-frame luma fallback.</p></section>
+<section className="rounded-lg border border-line bg-ink p-3">
+<h3 className="font-medium">3. Average frames</h3>
+<label className="mt-2 flex items-center gap-2 text-sm">
+<input type="checkbox" checked={config.temporal_average_enabled} onChange={e=>setConfig({...config,temporal_average_enabled:e.target.checked})}/>Keep persistent pixels</label>
+{select('Mask input',config.temporal_average_input,value=>setConfig({...config,temporal_average_input:value}),['raw','labelme','segformer'])}
+{select('Visualization output',config.temporal_average_visualization_input,value=>setConfig({...config,temporal_average_visualization_input:value as 'raw'|'labelme'|'segformer'|'averaged'}),['raw','labelme','segformer','averaged'])}
+{select('Preview mask',config.temporal_average_mask_style,value=>setConfig({...config,temporal_average_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}
+<label className="mt-2 block text-sm">Frames<input type="number" min="2" max="200" value={config.temporal_average_frames} onChange={e=>setConfig({...config,temporal_average_frames:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
+</label>
+<label className="mt-2 block text-sm">Presence ratio<input type="number" min=".05" max="1" step=".05" value={config.temporal_presence_ratio} onChange={e=>setConfig({...config,temporal_presence_ratio:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
+</label>
+</section>
+<section className="rounded-lg border border-line bg-ink p-3">
+<h3 className="font-medium">4. Detection & results</h3>{select('Detection mask',config.detection_input,value=>setConfig({...config,detection_input:value}),['segformer','averaged'])}<p className="mt-2 text-xs text-slate-400">YOLO receives original pixels inside this mask and a blurred background outside it; coloured review overlays are never used for inference.</p>{select('Visualization output',config.visualization_input,value=>setConfig({...config,visualization_input:value as CameraPipelineSettings['visualization_input']}),['raw','labelme','segformer','averaged','results'])}<label className="mt-2 block text-sm">Confidence<input type="number" min=".1" max="1" step=".05" value={config.detection_threshold} onChange={e=>setConfig({...config,detection_threshold:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
+</label>
+</section>
+</div>
+<details className="rounded-lg border border-line bg-ink p-3"><summary className="cursor-pointer font-medium">5. Ground-plane calibration (meters)</summary><p className="mt-2 text-xs text-slate-400">Enter matching points in the same order. Image points are pixels [x,y]; world points are ground coordinates [x,y] in meters. Use at least four points around the parking area.</p><div className="mt-3 grid gap-3 md:grid-cols-2"><label className="text-sm">Image points<textarea value={JSON.stringify(config.ground_plane_image_points)} onChange={e=>{try{setConfig({...config,ground_plane_image_points:JSON.parse(e.target.value)})}catch{}}} className="mt-1 block h-24 w-full rounded border border-line bg-panel p-2 font-mono text-xs" placeholder="[[120,300],[900,280],[1020,700],[80,720]]"/></label><label className="text-sm">World points (m)<textarea value={JSON.stringify(config.ground_plane_world_points)} onChange={e=>{try{setConfig({...config,ground_plane_world_points:JSON.parse(e.target.value)})}catch{}}} className="mt-1 block h-24 w-full rounded border border-line bg-panel p-2 font-mono text-xs" placeholder="[[0,0],[20,0],[20,12],[0,12]]"/></label></div></details>
+<button className="rounded-lg bg-accent px-4 py-2 font-semibold text-ink">{saved?'Saved':'Save camera pipeline'}</button>
+</form>
+}
+
+function PipelineTimeline({states,scrapeInterval}:{states:TimedPipelineState[];scrapeInterval:number}) {
+  const [grouping,setGrouping]=useState<'frame'|'minute'|'hour'>('frame'), [start,setStart]=useState(''), [end,setEnd]=useState(''), [frameStart,setFrameStart]=useState(0), [frameEnd,setFrameEnd]=useState(0), [visibleBars,setVisibleBars]=useState(40), [metricTab,setMetricTab]=useState<'occupancy'|'average'|'detections'>('occupancy')
+  const rangeDrag=useRef<{x:number;start:number;end:number}|null>(null)
+  useEffect(()=>{setFrameStart(0);setFrameEnd(Math.max(0,states.length-1))},[states.length])
+  const selectedStates=states.slice(frameStart,frameEnd+1)
+  const grouped=useMemo(()=>{const filtered=selectedStates.filter(state=>{const time=state.timestamp?new Date(state.timestamp).getTime():0;return (!start||time>=new Date(start).getTime())&&(!end||time<=new Date(end).getTime())});const buckets=new Map<string,TimedPipelineState[]>();filtered.forEach((state,index)=>{const date=state.timestamp?new Date(state.timestamp):null;const key=grouping==='frame'?String(index):grouping==='minute'&&date?date.toISOString().slice(0,16):grouping==='hour'&&date?date.toISOString().slice(0,13):String(index);buckets.set(key,[...(buckets.get(key)||[]),state])});return [...buckets.entries()].map(([key,items])=>({key,occupancy:items.reduce((sum,item)=>sum+(item.occupancy?.rate??0),0)/items.length,average:items.reduce((sum,item)=>sum+(item.average_mask?.frame_ratio??0),0)/items.length,detections:items.reduce((sum,item)=>sum+(item.detection?.vehicle_count??0),0)/items.length}))},[selectedStates,grouping,start,end])
+  const maxDetections=Math.max(1,...grouped.map(item=>item.detections))
+  const metric={occupancy:{label:'Occupancy',color:'bg-amber-400',value:(item:typeof grouped[number])=>item.occupancy,format:(value:number)=>`${(value*100).toFixed(1)}%`,scale:1},average:{label:'Average mask',color:'bg-accent',value:(item:typeof grouped[number])=>item.average,format:(value:number)=>`${(value*100).toFixed(1)}%`,scale:1},detections:{label:'Detections',color:'bg-sky-400',value:(item:typeof grouped[number])=>item.detections,format:(value:number)=>value.toFixed(1),scale:maxDetections}}[metricTab]
+  return <div className="mt-6 rounded-xl border border-line bg-panel p-5">
+<div className="flex flex-wrap items-end justify-between gap-3">
+<div>
+<h3 className="font-medium">Pipeline metrics over time</h3>
+<p className="text-sm text-slate-400">Scrape interval: {scrapeInterval}s · {states.length} recorded frames</p>
+</div>
+<label className="text-xs text-slate-400">Start<input type="datetime-local" value={start} onChange={e=>setStart(e.target.value)} className="mt-1 block rounded border border-line bg-ink p-2"/>
+</label>
+<label className="text-xs text-slate-400">End<input type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)} className="mt-1 block rounded border border-line bg-ink p-2"/>
+</label>
+<select value={grouping} onChange={e=>setGrouping(e.target.value as 'frame'|'minute'|'hour')} className="rounded border border-line bg-ink p-2 text-sm">
+<option value="frame">Per frame</option>
+<option value="minute">Per minute</option>
+<option value="hour">Per hour</option>
+</select>
+<label className="text-xs text-slate-400">Visible bars<input type="number" min="5" max="200" value={visibleBars} onChange={e=>setVisibleBars(Math.max(5,Number(e.target.value)))} className="mt-1 block w-20 rounded border border-line bg-ink p-2"/></label>
+</div>{states.length>1&&<div className="mt-4 rounded-lg border border-line bg-ink p-3">
+<div className="mb-2 flex justify-between gap-3 text-xs text-slate-400">
+<span title={states[frameStart]?.timestamp}>Frame {frameStart+1}: {states[frameStart]?.timestamp&&new Date(states[frameStart].timestamp!).toLocaleString()}</span>
+<span title={states[frameEnd]?.timestamp}>Frame {frameEnd+1}: {states[frameEnd]?.timestamp&&new Date(states[frameEnd].timestamp!).toLocaleString()}</span>
+</div>
+<div className="relative h-6 rounded bg-slate-700">
+<div title="Drag the selected frame range" className="absolute top-1 h-4 cursor-ew-resize rounded bg-accent/50" style={{left:`${frameStart/Math.max(1,states.length-1)*100}%`,width:`${Math.max(1,(frameEnd-frameStart)/Math.max(1,states.length-1)*100)}%`}} onPointerDown={e=>{rangeDrag.current={x:e.clientX,start:frameStart,end:frameEnd};e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{const drag=rangeDrag.current;if(!drag)return;const delta=Math.round((e.clientX-drag.x)/e.currentTarget.parentElement!.getBoundingClientRect().width*(states.length-1));const width=drag.end-drag.start;const nextStart=Math.min(Math.max(0,drag.start+delta),states.length-1-width);setFrameStart(nextStart);setFrameEnd(nextStart+width)}} onPointerUp={()=>{rangeDrag.current=null}}/>
+<input aria-label="Timeline range start" className="pointer-events-none absolute inset-0 z-10 h-6 w-full cursor-ew-resize appearance-none bg-transparent accent-[#44d7b6] [&::-webkit-slider-thumb]:pointer-events-auto" type="range" min="0" max={frameEnd} value={frameStart} onChange={e=>setFrameStart(Number(e.target.value))}/>
+<input aria-label="Timeline range end" className="pointer-events-none absolute inset-0 z-10 h-6 w-full cursor-ew-resize appearance-none bg-transparent accent-[#44d7b6] [&::-webkit-slider-thumb]:pointer-events-auto" type="range" min={frameStart} max={states.length-1} value={frameEnd} onChange={e=>setFrameEnd(Number(e.target.value))}/>
+</div>
+<p className="mt-1 text-xs text-slate-500">Drag either handle to resize, or drag the highlighted range to move the whole collection ({selectedStates.length} frames).</p>
+</div>}{grouped.length?<><div className="mt-5 flex gap-2 border-b border-line">{(['occupancy','average','detections'] as const).map(tab=><button key={tab} onClick={()=>setMetricTab(tab)} className={`px-3 py-2 text-sm capitalize ${metricTab===tab?'border-b-2 border-accent text-accent':'text-slate-400'}`}>{tab==='average'?'Average mask':tab}</button>)}</div><div className="mt-4 overflow-x-auto"><div style={{minWidth:`${Math.max(100,grouped.length/visibleBars*100)}%`}}><p className="mb-2 text-xs text-slate-400">{metric.label}</p><div className="flex h-56 items-end gap-px">{grouped.map((item,index)=>{const value=metric.value(item);return <div key={index} title={`${item.key}\n${metric.label}: ${metric.format(value)}`} className={`min-w-1 flex-1 ${metric.color}`} style={{height:`${Math.max(2,value/metric.scale*100)}%`}}/>})}</div></div></div></>:<p className="mt-4 text-sm text-slate-400">No frames fall within this time range.</p>}</div>
+}
+
+function Visualizations({frames,api,cameraId}:{frames:Frame[];api:string;cameraId?:number}) {
+  const [index,setIndex]=useState(Math.max(0,frames.length-1)), [data,setData]=useState<any>(), [selected,setSelected]=useState(''), [view,setView]=useState<'interactive'|'3d'>('interactive'), [calibration,setCalibration]=useState<any>()
+  const canvas=useRef<HTMLCanvasElement>(null); const frame=frames[index]
+  useEffect(()=>setIndex(Math.max(0,frames.length-1)),[frames.length])
+  useEffect(()=>{setSelected('');if(!frame?.visualization){setData(undefined);return}fetch(`${api}${frame.visualization}`).then(response=>response.json()).then(setData).catch(()=>setData(undefined))},[frame,api])
+  useEffect(()=>{if(!cameraId)return;request(`/cameras/${cameraId}/pipeline-config`).then(setCalibration).catch(()=>setCalibration(undefined))},[cameraId])
+  useEffect(()=>{if(!canvas.current||!frame?.raw||!data)return;const image=new Image();image.onload=()=>{const ctx=canvas.current!.getContext('2d')!;canvas.current!.width=image.naturalWidth;canvas.current!.height=image.naturalHeight;ctx.drawImage(image,0,0);Object.entries(data.stages||{}).forEach(([name,stage]:any)=>{ctx.strokeStyle=stage.color;ctx.lineWidth=2;(stage.polygons||[]).forEach((item:any)=>{const points=item.points||[];if(points.length<3)return;ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);points.slice(1).forEach((point:number[])=>ctx.lineTo(point[0],point[1]));ctx.closePath();ctx.stroke();ctx.fillStyle=stage.color;ctx.fillText(name,points[0][0]+3,Math.max(12,points[0][1]-4))})})};image.src=`${api}${frame.raw}`},[frame,data,api])
+  const click=(event:React.MouseEvent<HTMLCanvasElement>)=>{if(!canvas.current||!data)return;const bounds=canvas.current.getBoundingClientRect(),x=(event.clientX-bounds.left)*canvas.current.width/bounds.width,y=(event.clientY-bounds.top)*canvas.current.height/bounds.height;for(const [name,stage] of Object.entries(data.stages||{}) as any){for(const item of stage.polygons||[]){const points=item.points||[];let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const [xi,yi]=points[i],[xj,yj]=points[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside}if(inside){setSelected(`${name}: ${item.class||'mask region'} · ${points.length} points`);return}}}setSelected('No visualization polygon at this point.')}
+  if(!frame)return <div className="rounded-xl border border-line p-10 text-center text-slate-400">No frames available.</div>
+  const calibrated=calibration?.ground_plane_image_points?.length>=4&&calibration?.ground_plane_world_points?.length>=4
+  return <section className="rounded-xl border border-line bg-panel p-5"><div className="flex gap-2 border-b border-line"><button onClick={()=>setView('interactive')} className={`px-3 py-2 text-sm ${view==='interactive'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>Interactive polygons</button><button onClick={()=>setView('3d')} className={`px-3 py-2 text-sm ${view==='3d'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>3D ground plane</button></div>{view==='interactive'?<><h2 className="mt-4 text-xl font-semibold">Interactive visualizations</h2><p className="mt-1 text-sm text-slate-400">Click a colored polygon to inspect its stage and shape.</p>{data?<canvas ref={canvas} onClick={click} className="mt-4 max-h-[70vh] w-full cursor-crosshair rounded bg-ink object-contain"/>:<p className="mt-4 text-sm text-slate-400">This frame predates visualization JSON. Wait for a newly processed frame.</p>}</>:<div className="mt-4 rounded-lg border border-line bg-ink p-6"><h2 className="text-xl font-semibold">3D ground-plane view</h2>{calibrated?<><p className="mt-2 text-sm text-slate-300">Calibration is ready: {calibration.ground_plane_image_points.length} image-to-meter point pairs are configured for this camera.</p><p className="mt-4 text-sm text-slate-400">The calibrated polygon projection will appear here for newly generated visualization frames.</p></>:<p className="mt-2 text-sm text-amber-300">Calibration required. Add at least four matching image and world-meter points in Vision → Ground-plane calibration, then save the camera pipeline.</p>}</div>}<div className="mt-3 flex flex-wrap justify-between gap-3 text-sm"><span>{selected}</span><span>{index+1}/{frames.length}</span></div><input className="mt-3 w-full accent-[#44d7b6]" type="range" min="0" max={frames.length-1} value={index} onChange={e=>setIndex(Number(e.target.value))}/></section>
 }
 
 function App() {
-  const [authenticated,setAuthenticated]=useState(!!localStorage.getItem('mobility_token')), [cameras,setCameras]=useState<CameraItem[]>([]), [selected,setSelected]=useState<number|undefined>(), [frames,setFrames]=useState<Frame[]>([]), [summary,setSummary]=useState<Summary>(), [visits,setVisits]=useState<Visit[]>([]), [tab,setTab]=useState<'overview'|'vision'|'performance'|'inspection'|'labelme'>('overview'), [chosen,setChosen]=useState<number[]>([]), [error,setError]=useState(''), [add,setAdd]=useState(false), [settings,setSettings]=useState<PipelineSettings>({max_concurrent_cameras:4}), [settingsSaved,setSettingsSaved]=useState(false)
+  const [authenticated,setAuthenticated]=useState(!!localStorage.getItem('mobility_token')), [cameras,setCameras]=useState<CameraItem[]>([]), [selected,setSelected]=useState<number|undefined>(), [frames,setFrames]=useState<Frame[]>([]), [summary,setSummary]=useState<Summary>(), [visits,setVisits]=useState<Visit[]>([]), [tab,setTab]=useState<'overview'|'vision'|'performance'|'inspection'|'labelme'|'training'|'visualizations'>('overview'), [chosen,setChosen]=useState<number[]>([]), [error,setError]=useState(''), [add,setAdd]=useState(false), [settings,setSettings]=useState<PipelineSettings>({max_concurrent_cameras:4}), [settingsSaved,setSettingsSaved]=useState(false)
+  const [pipelineState,setPipelineState]=useState<PipelineState>()
+  const [pipelineStates,setPipelineStates]=useState<TimedPipelineState[]>([]), [scrapeInterval,setScrapeInterval]=useState(60)
   const active = cameras.filter(c=>c.status==='active').length
   const selectedCamera=cameras.find(c=>c.id===selected); const latest=frames.at(-1)
   const asset=(path?:string)=>path ? `${API}${path}` : undefined
@@ -292,7 +443,7 @@ function App() {
   useEffect(()=>{
     if(!selected) return
     const refreshAnalytics = () => request(`/cameras/${selected}/analytics`)
-      .then(data=>{ setFrames(data.frames); setSummary(data.summary); setVisits(data.visits || []) })
+      .then(data=>{ setFrames(data.frames); setSummary(data.summary); setVisits(data.visits || []); setPipelineState(data.pipeline_state); setPipelineStates(data.pipeline_states || []); setScrapeInterval(data.scrape_interval_seconds || 60) })
       .catch(e=>setError(e.message))
     refreshAnalytics()
     const timer = window.setInterval(refreshAnalytics, 10_000)
@@ -327,9 +478,11 @@ function App() {
 </div>
 </header>
     <div className="mx-auto max-w-7xl p-6">
-<nav className="mb-6 flex gap-2 border-b border-line">{(['overview','vision','labelme','inspection','performance'] as const).map(item=>
+<nav className="mb-6 flex flex-wrap gap-2 border-b border-line">{(['overview','vision','labelme','training','inspection','visualizations','performance'] as const).map(item=>
 <button key={item} onClick={()=>setTab(item)} className={`px-4 py-3 capitalize ${tab===item?'border-b-2 border-accent text-accent':'text-slate-400'}`}>{item}</button>)}</nav>{error&&<div className="mb-4 rounded-lg border border-rose-900 bg-rose-950/30 p-3 text-sm text-rose-300">{error}</div>}
     {tab==='labelme' && <LabelMeWorkspace cameraId={selected}/>} 
+    {tab==='training' && <YoloTrainingWorkspace cameraId={selected} cameraName={selectedCamera?.name}/>}
+    {tab==='visualizations' && <Visualizations frames={frames} api={API} cameraId={selected}/>}
     {tab==='inspection' && <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]">
 <InspectionWorkflow frames={frames} api={API}/>
 <InspectionCharts visits={visits}/>
@@ -409,11 +562,15 @@ function App() {
 <select value={selected ?? ''} onChange={e=>setSelected(Number(e.target.value))} className="rounded-lg border border-line bg-panel p-2">{cameras.map(c=>
 <option key={c.id} value={c.id}>{c.name}</option>)}</select>
 </div>{latest?<>
-<CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/><div className="mt-5 grid gap-4 lg:grid-cols-5">{([['Raw frame','raw'],['LabelMe mask','labelme'],['SegFormer mask','masked'],['Final averaged mask','averaged'],['Detection result','results']] as const).map(([label,key])=>
+<CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/>
+<div className="mt-5 grid gap-4 lg:grid-cols-5">{([['Raw frame','raw'],['LabelMe mask','labelme'],['SegFormer mask','masked'],['Final averaged mask','averaged']] as const).map(([label,key])=>
 <article key={key} className="overflow-hidden rounded-xl border border-line bg-panel">
-<div className="p-4 font-medium">{label}</div>{asset(latest[key])?<img className="aspect-video w-full object-cover" src={asset(latest[key])}/>:<div className="grid aspect-video place-items-center text-slate-500">No asset yet</div>}</article>)}</div>
+<div className="p-4 font-medium">{label}</div>{asset(latest[key])?<img className="aspect-video w-full object-cover" src={asset(latest[key])}/>:<div className="grid aspect-video place-items-center text-slate-500">No asset yet</div>}</article>)}<DetectionResultCard cameraId={selected} src={asset(latest.results)}/></div>
 <p className="mt-4 text-sm text-slate-400">Latest frame: {new Date(latest.timestamp).toLocaleString()} · {latest.vehicle_count} detections{latest.occupancy?.rate != null ? ` · Parking occupancy ${(latest.occupancy.rate*100).toFixed(1)}% (${latest.occupancy.occupied_pixels.toLocaleString()} occupied / ${latest.occupancy.parking_pixels.toLocaleString()} parking pixels)` : ' · Add a LabelMe parking annotation to calculate occupancy.'}</p>
-</>:<><CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/><div className="mt-5 rounded-xl border border-line p-10 text-center text-slate-400">No saved frames are available for {selectedCamera?.name ?? 'this camera'}.</div></>}</section>}
+</>:<>
+<CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/>
+<div className="mt-5 rounded-xl border border-line p-10 text-center text-slate-400">No saved frames are available for {selectedCamera?.name ?? 'this camera'}.</div>
+</>}</section>}
     {tab==='performance' && <section>
 <h2 className="mb-1 text-xl font-semibold">Model performance</h2>
 <p className="mb-6 text-sm text-slate-400">Inference quality metrics computed from the selected camera’s tracking registry.</p>
@@ -422,6 +579,14 @@ function App() {
 <Metric label="Total detections" value={summary?.detections ?? '—'} icon={<Check size={18}/>}/>
 <Metric label="Frames evaluated" value={summary?.frame_count ?? '—'} icon={<Eye size={18}/>}/>
 </div>
+<div className="mt-6 rounded-xl border border-line bg-panel p-5">
+<h3 className="font-medium">Latest pipeline state</h3>{pipelineState?<div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+<Metric label="Parking occupancy" value={pipelineState.occupancy?.rate != null?`${(pipelineState.occupancy.rate*100).toFixed(1)}%`:'—'} icon={<Activity size={18}/>}/>
+<Metric label="Parking pixels" value={pipelineState.occupancy?.parking_pixels ?? '—'} icon={<Eye size={18}/>}/>
+<Metric label="Average-mask pixels" value={pipelineState.average_mask?.pixels ?? '—'} icon={<Check size={18}/>}/>
+<Metric label="Detection input" value={pipelineState.detection?.input ?? '—'} icon={<ShieldCheck size={18}/>}/>
+</div>:<p className="mt-2 text-sm text-slate-400">No pipeline state has been recorded yet. It is saved after the next frame is processed.</p>} {pipelineState?.average_mask&&<p className="mt-4 text-sm text-slate-400">Average mask: {pipelineState.average_mask.input} · {(pipelineState.average_mask.frame_ratio*100).toFixed(1)}% of frame · {pipelineState.average_mask.window_frames} frames at {(pipelineState.average_mask.presence_ratio*100).toFixed(0)}% presence. Detection: {pipelineState.detection?.vehicle_count ?? 0} vehicles, {pipelineState.detection?.persistent_vehicle_count ?? 0} persistent, average confidence {((pipelineState.detection?.average_confidence ?? 0)*100).toFixed(1)}%.</p>}</div>
+<PipelineTimeline states={pipelineStates} scrapeInterval={scrapeInterval}/>
 <div className="mt-6 rounded-xl border border-line bg-panel p-5">
 <h3 className="mb-4 font-medium">Detection volume — latest frames</h3>
 <div className="flex h-48 items-end gap-1">{frames.slice(-40).map(frame=>
