@@ -415,6 +415,39 @@ def detection_polygons(detections):
     return [{**item, "points": [[int(item["box"][0]), int(item["box"][1])], [int(item["box"][2]), int(item["box"][1])], [int(item["box"][2]), int(item["box"][3])], [int(item["box"][0]), int(item["box"][3])]]} for item in detections]
 
 
+def ground_area_occupancy(parking_mask, vehicle_mask, image_points, world_points):
+    """Calculate occupancy by mapping every annotated pixel to ground area."""
+    if len(image_points) < 4 or len(image_points) != len(world_points):
+        return None
+    try:
+        source = np.asarray(image_points, dtype=np.float32)
+        destination = np.asarray(world_points, dtype=np.float32)
+        if source.ndim != 2 or destination.shape != source.shape or source.shape[1] != 2:
+            return None
+        homography, _ = cv2.findHomography(source, destination, method=0)
+        if homography is None or not np.isfinite(homography).all():
+            return None
+        ys, xs = np.nonzero(parking_mask)
+        if not len(xs):
+            return None
+        # Far/top pixels map to larger ground footprints than foreground pixels.
+        corners = np.stack((np.column_stack((xs, ys)), np.column_stack((xs + 1, ys)),
+                            np.column_stack((xs + 1, ys + 1)), np.column_stack((xs, ys + 1))), axis=1).astype(np.float32)
+        projected = cv2.perspectiveTransform(corners.reshape(-1, 1, 2), homography).reshape(-1, 4, 2)
+        cross = projected[:, :, 0] * np.roll(projected[:, :, 1], -1, axis=1) - projected[:, :, 1] * np.roll(projected[:, :, 0], -1, axis=1)
+        weights = np.abs(cross.sum(axis=1)) / 2
+        valid = np.isfinite(weights) & (weights > 0)
+        if not valid.any():
+            return None
+        occupied = vehicle_mask[ys, xs] > 0
+        parking_area = float(weights[valid].sum())
+        occupied_area = float(weights[valid & occupied].sum())
+        return {"occupied_ground_area_m2": round(occupied_area, 4), "parking_ground_area_m2": round(parking_area, 4),
+                "rate": round(occupied_area / parking_area, 4) if parking_area else None, "calibration_points": int(len(source))}
+    except (cv2.error, ValueError, TypeError, np.linalg.LinAlgError):
+        return None
+
+
 @celery_app.task(bind=True, name="tasks.train_yolo_model")
 def train_yolo_model(self, camera_id: int, base_model_path: str, data_yaml: str, epochs: int, image_size: int):
     """Fine-tune an uploaded base model and register the resulting best weights."""
@@ -540,10 +573,9 @@ def process_video_stream(self, camera_id: int, url: str):
                     config = json.loads(redis_client.get(f"camera:{camera_id}:pipeline_config") or "{}")
                     average_frames = int(config.get("temporal_average_frames", 12))
                     presence_ratio = float(config.get("temporal_presence_ratio", 0.7))
-                    # Detection is deliberately restricted to an object mask:
-                    # either the immediate SegFormer mask or its temporal average.
-                    # Legacy/raw values are coerced below rather than allowing YOLO
-                    # to receive a coloured stage preview or an unmasked image.
+                    # YOLO always sees the untouched camera frame. The selected
+                    # stage supplies only a binary acceptance mask so coloured
+                    # review previews never affect inference.
                     detection_input = config.get("detection_input", "averaged")
                     annotated_parking_mask = parking_area_mask.for_frame(frame.shape)
                     use_labelme = bool(config.get("labelme_mask_enabled", True)) and annotated_parking_mask is not None
@@ -551,10 +583,10 @@ def process_video_stream(self, camera_id: int, url: str):
                     labelme_preview = (colored_mask_preview(frame, annotated_parking_mask if use_labelme else None, (255, 180, 0), config.get("labelme_mask_style", "normal"))
                         if config.get("labelme_visualization_input", "labelme") == "labelme" else frame.copy())
                     use_labelme_as_segformer_input = use_labelme and config.get("segformer_input", "labelme") == "labelme"
-                    # This is the actual model input, not the colorful review
-                    # image.  Passing traffic and every other non-parking pixel
-                    # are blacked out before SegFormer/Mask2Former inference.
-                    segformer_input = cv2.bitwise_and(frame, frame, mask=annotated_parking_mask) if use_labelme_as_segformer_input else frame
+                    # Selecting LabelMe means consuming the completed LabelMe
+                    # stage output (including its normal/inverted preview style),
+                    # rather than rebuilding a separate black-mask image.
+                    segformer_input = labelme_preview if use_labelme_as_segformer_input else frame
                     segformer_visualization_input = config.get("segformer_visualization_input", "segformer")
                     segformer_preview_base = labelme_preview if segformer_visualization_input == "labelme" and use_labelme else frame
                     if preprocessor and config.get("segformer_enabled", True):
@@ -578,6 +610,14 @@ def process_video_stream(self, camera_id: int, url: str):
                     parking_pixels = int(cv2.countNonZero(annotated_parking_mask)) if use_labelme else 0
                     occupied_pixels = int(cv2.countNonZero(vehicle_mask)) if use_labelme and config.get("segformer_enabled", True) else 0
                     occupancy = {"parking_pixels": parking_pixels, "occupied_pixels": occupied_pixels, "empty_pixels": max(0, parking_pixels - occupied_pixels), "rate": round(occupied_pixels / parking_pixels, 4) if parking_pixels else None}
+                    if use_labelme:
+                        occupancy["height_adjusted"] = ground_area_occupancy(
+                            annotated_parking_mask, vehicle_mask,
+                            config.get("ground_plane_image_points", []),
+                            config.get("ground_plane_world_points", []),
+                        )
+                    else:
+                        occupancy["height_adjusted"] = None
 
                     pre_average_frames = {"raw": frame, "labelme": labelme_preview, "segformer": segformer_masked}
                     pre_average_masks = {"raw": np.full(frame.shape[:2], 255, dtype=np.uint8), "labelme": annotated_parking_mask if use_labelme else np.zeros(frame.shape[:2], dtype=np.uint8), "segformer": vehicle_mask}
@@ -593,15 +633,10 @@ def process_video_stream(self, camera_id: int, url: str):
                     stage_masks = {**pre_average_masks, "averaged": binary_mask}
                     if not config.get("temporal_average_enabled", True):
                         stage_frames["averaged"], stage_masks["averaged"] = segformer_masked, vehicle_mask
-                    if detection_input not in {"segformer", "averaged"}:
-                        detection_input = "averaged" if config.get("temporal_average_enabled", True) else "segformer"
-                    detector_mask = stage_masks.get(detection_input, vehicle_mask)
-                    # Stage previews are coloured only for the operator UI. YOLO
-                    # sees original pixels on detected objects and a strongly
-                    # blurred background everywhere else. This preserves vehicle
-                    # detail without teaching the model the red/green overlays.
-                    blurred_background = cv2.GaussianBlur(frame, (0, 0), sigmaX=15, sigmaY=15)
-                    detector_frame = np.where((detector_mask > 0)[..., None], frame, blurred_background)
+                    if detection_input not in {"raw", "segformer", "averaged"}:
+                        detection_input = "averaged"
+                    detector_mask = stage_masks.get(detection_input, np.full(frame.shape[:2], 255, dtype=np.uint8))
+                    detector_frame = frame
 
                     detections = (
                         detector.detect_and_track_vehicles(
@@ -702,7 +737,7 @@ def process_video_stream(self, camera_id: int, url: str):
 
                     vis_paths = visualizer.generate_all_visualizations(
                         frame_uid=frame_uid,
-                        raw_frame=masked,
+                        raw_frame=segformer_masked,
                         filtered_detections=all_boxes,
                         aggregated_vehicles=aggregated_stats,
                     )

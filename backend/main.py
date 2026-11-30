@@ -21,7 +21,6 @@ import redis
 
 import models
 from database import SessionLocal, engine, get_db
-
 # Initialize database tables automatically on launch
 models.Base.metadata.create_all(bind=engine)
 

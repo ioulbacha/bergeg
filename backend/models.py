@@ -1,7 +1,6 @@
 import datetime
 from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean
 from database import Base
-
 class Camera(Base):
     __tablename__ = "cameras"
 

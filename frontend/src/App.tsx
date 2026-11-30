@@ -4,9 +4,11 @@ import { Activity, Camera, Check, Eye, LogOut, Pause, Play, Plus, ShieldCheck, S
 const API = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000'
 type CameraItem = { id:number; name:string; url:string; status:string; hours_recorded:number }
 type Detection = { visit_id?:string; track_id?:number|null; box:number[]; confidence:number; class:string }
-type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; averaged?:string; results?:string; visualization?:string; occupancy?:{parking_pixels:number;occupied_pixels:number;empty_pixels:number;rate:number|null}; detections?:Detection[] }
+type HeightAdjustedOccupancy = { occupied_ground_area_m2:number; parking_ground_area_m2:number; rate:number|null; calibration_points:number }
+type Occupancy = { parking_pixels:number; occupied_pixels:number; empty_pixels:number; rate:number|null; height_adjusted?:HeightAdjustedOccupancy|null }
+type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; averaged?:string; results?:string; visualization?:string; occupancy?:Occupancy; detections?:Detection[] }
 type Summary = { frame_count:number; detections:number; avg_confidence:number; tracked_vehicles:number }
-type PipelineState = { occupancy?:{parking_pixels:number;occupied_pixels:number;empty_pixels:number;rate:number|null}; average_mask?:{enabled:boolean;input:string;pixels:number;frame_ratio:number;window_frames:number;presence_ratio:number}; detection?:{input:string;vehicle_count:number;persistent_vehicle_count:number;average_confidence:number} }
+type PipelineState = { occupancy?:Occupancy; average_mask?:{enabled:boolean;input:string;pixels:number;frame_ratio:number;window_frames:number;presence_ratio:number}; detection?:{input:string;vehicle_count:number;persistent_vehicle_count:number;average_confidence:number} }
 type TimedPipelineState = PipelineState & { timestamp?:string }
 type PipelineSettings = { max_concurrent_cameras:number }
 type CameraPipelineSettings = { detection_threshold:number; labelme_mask_enabled:boolean; labelme_mask_style:'normal'|'inverted'; labelme_visualization_input:'raw'|'labelme'; segformer_enabled:boolean; segformer_input:'raw'|'labelme'; segformer_visualization_input:'raw'|'labelme'|'segformer'; segformer_mask_style:'normal'|'inverted'; temporal_average_enabled:boolean; temporal_average_input:'raw'|'labelme'|'segformer'; temporal_average_visualization_input:'raw'|'labelme'|'segformer'|'averaged'; temporal_average_mask_style:'normal'|'inverted'; temporal_average_frames:number; temporal_presence_ratio:number; detection_input:'raw'|'labelme'|'segformer'|'averaged'; visualization_input:'raw'|'labelme'|'segformer'|'averaged'|'results'; ground_plane_image_points:number[][]; ground_plane_world_points:number[][]; night_start:string; night_end:string; night_gamma:number; night_clahe_clip:number; auto_dark_luma_threshold:number|null }
@@ -61,6 +63,14 @@ const Metric=({label,value,icon}:{label:string;value:string|number;icon:React.Re
 <span>{label}</span>{icon}</div>
 <strong className="text-3xl">{value}</strong>
 </div>
+function OccupancyRates({occupancy}:{occupancy?:Occupancy}) {
+  const pixelRate=occupancy?.rate
+  const ground=occupancy?.height_adjusted
+  return <div className="grid gap-3 sm:grid-cols-2">
+    <div className="rounded-lg border border-line bg-ink p-3"><p className="text-xs text-slate-400">Pixel occupancy</p><strong className="text-xl">{pixelRate != null?`${(pixelRate*100).toFixed(1)}%`:'- '}</strong>{occupancy&&<p className="mt-1 text-xs text-slate-500">{occupancy.occupied_pixels.toLocaleString()} / {occupancy.parking_pixels.toLocaleString()} parking pixels</p>}</div>
+    <div className="rounded-lg border border-line bg-ink p-3"><p className="text-xs text-slate-400">Ground-truth occupancy</p><strong className="text-xl">{ground?.rate != null?`${(ground.rate*100).toFixed(1)}%`:'- '}</strong>{ground?<p className="mt-1 text-xs text-slate-500">{ground.occupied_ground_area_m2.toFixed(2)} / {ground.parking_ground_area_m2.toFixed(2)} m2</p>:<p className="mt-1 text-xs text-amber-300">Ground-plane calibration required</p>}</div>
+  </div>
+}
 function InspectionPanel({frames,visits,api}:{frames:Frame[];visits:Visit[];api:string}) {
   const [index,setIndex]=useState(0), [playing,setPlaying]=useState(false)
   useEffect(()=>setIndex(Math.max(0,frames.length-1)),[frames.length])
@@ -77,6 +87,7 @@ function InspectionPanel({frames,visits,api}:{frames:Frame[];visits:Visit[];api:
 <button onClick={()=>setPlaying(!playing)} className="rounded-lg bg-accent px-4 py-2 font-semibold text-ink">{playing?'Pause':'Play'}</button>
 </div>
 <img src={`${api}${frame.results || frame.raw}`} alt="Annotated camera frame" className="max-h-[65vh] w-full rounded-lg object-contain bg-ink"/>
+<div className="mt-4"><OccupancyRates occupancy={frame.occupancy}/></div>
 <div className="mt-4 flex items-center gap-3">
 <span className="text-sm text-slate-400">{index+1}/{frames.length}</span>
 <input aria-label="Select inspection frame" className="w-full accent-[#44d7b6]" type="range" min="0" max={frames.length-1} value={index} onChange={e=>{setPlaying(false);setIndex(Number(e.target.value))}}/>
@@ -135,6 +146,7 @@ function InspectionWorkflow({frames,api}:{frames:Frame[];api:string}) {
 </div>
 </div>
 <canvas ref={canvas} className="max-h-[70vh] w-full rounded-lg bg-ink object-contain"/>
+<div className="mt-4"><OccupancyRates occupancy={frame.occupancy}/></div>
 <div className="mt-4 flex items-center gap-3">
 <span className="text-sm text-slate-400">{index+1}/{frames.length} · {accepted.size} stable visits</span>
 <input className="w-full accent-[#44d7b6]" type="range" min={rangeStart} max={rangeEnd} value={index} onChange={e=>{setPlaying(false);setIndex(Number(e.target.value))}}/>
@@ -351,26 +363,26 @@ function CameraPipelinePanel({cameraId,cameraName}:{cameraId?:number;cameraName?
 <h3 className="font-medium">1. LabelMe mask</h3>
 <label className="mt-2 flex items-center gap-2 text-sm">
 <input type="checkbox" checked={config.labelme_mask_enabled} onChange={e=>setConfig({...config,labelme_mask_enabled:e.target.checked})}/>Use fixed parking-area mask</label>
-{select('Visualization output',config.labelme_visualization_input,value=>setConfig({...config,labelme_visualization_input:value as 'raw'|'labelme'}),['raw','labelme'])}{select('Preview mask',config.labelme_mask_style,value=>setConfig({...config,labelme_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}<p className="mt-2 text-xs text-slate-400">Normal colors the parking mask; inverted colors its surroundings.</p>
+{select('Input source','raw',()=>{},['raw'])}{select('Output style',config.labelme_mask_style,value=>setConfig({...config,labelme_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}{select('Visualization output',config.labelme_visualization_input,value=>setConfig({...config,labelme_visualization_input:value as 'raw'|'labelme'}),['raw','labelme'])}<p className="mt-2 text-xs text-slate-400">Normal colors the parking mask; inverted colors its surroundings.</p>
 </section>
 <section className="rounded-lg border border-line bg-ink p-3">
 <h3 className="font-medium">2. SegFormer</h3>
 <label className="mt-2 flex items-center gap-2 text-sm">
-<input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label>{select('Model input',config.segformer_input,value=>setConfig({...config,segformer_input:value}),['raw','labelme'])}{select('Visualization output',config.segformer_visualization_input,value=>setConfig({...config,segformer_visualization_input:value as 'raw'|'labelme'|'segformer'}),['raw','labelme','segformer'])}{select('Preview mask',config.segformer_mask_style,value=>setConfig({...config,segformer_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}<div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs">Night starts<input type="time" value={config.night_start} onChange={e=>setConfig({...config,night_start:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="text-xs">Night ends<input type="time" value={config.night_end} onChange={e=>setConfig({...config,night_end:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div><p className="mt-2 text-xs text-slate-400">Night enhancement uses the configured range and dark-frame luma fallback.</p></section>
+<input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label>{select('Input source',config.segformer_input,value=>setConfig({...config,segformer_input:value}),['raw','labelme'])}{select('Output style',config.segformer_mask_style,value=>setConfig({...config,segformer_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}{select('Visualization output',config.segformer_visualization_input,value=>setConfig({...config,segformer_visualization_input:value as 'raw'|'labelme'|'segformer'}),['raw','labelme','segformer'])}<div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs">Night starts<input type="time" value={config.night_start} onChange={e=>setConfig({...config,night_start:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="text-xs">Night ends<input type="time" value={config.night_end} onChange={e=>setConfig({...config,night_end:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div><p className="mt-2 text-xs text-slate-400">Night enhancement uses the configured range and dark-frame luma fallback.</p></section>
 <section className="rounded-lg border border-line bg-ink p-3">
 <h3 className="font-medium">3. Average frames</h3>
 <label className="mt-2 flex items-center gap-2 text-sm">
 <input type="checkbox" checked={config.temporal_average_enabled} onChange={e=>setConfig({...config,temporal_average_enabled:e.target.checked})}/>Keep persistent pixels</label>
-{select('Mask input',config.temporal_average_input,value=>setConfig({...config,temporal_average_input:value}),['raw','labelme','segformer'])}
+{select('Input source',config.temporal_average_input,value=>setConfig({...config,temporal_average_input:value}),['raw','labelme','segformer'])}
+{select('Output style',config.temporal_average_mask_style,value=>setConfig({...config,temporal_average_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}
 {select('Visualization output',config.temporal_average_visualization_input,value=>setConfig({...config,temporal_average_visualization_input:value as 'raw'|'labelme'|'segformer'|'averaged'}),['raw','labelme','segformer','averaged'])}
-{select('Preview mask',config.temporal_average_mask_style,value=>setConfig({...config,temporal_average_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}
 <label className="mt-2 block text-sm">Frames<input type="number" min="2" max="200" value={config.temporal_average_frames} onChange={e=>setConfig({...config,temporal_average_frames:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
 </label>
 <label className="mt-2 block text-sm">Presence ratio<input type="number" min=".05" max="1" step=".05" value={config.temporal_presence_ratio} onChange={e=>setConfig({...config,temporal_presence_ratio:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
 </label>
 </section>
 <section className="rounded-lg border border-line bg-ink p-3">
-<h3 className="font-medium">4. Detection & results</h3>{select('Detection mask',config.detection_input,value=>setConfig({...config,detection_input:value}),['segformer','averaged'])}<p className="mt-2 text-xs text-slate-400">YOLO receives original pixels inside this mask and a blurred background outside it; coloured review overlays are never used for inference.</p>{select('Visualization output',config.visualization_input,value=>setConfig({...config,visualization_input:value as CameraPipelineSettings['visualization_input']}),['raw','labelme','segformer','averaged','results'])}<label className="mt-2 block text-sm">Confidence<input type="number" min=".1" max="1" step=".05" value={config.detection_threshold} onChange={e=>setConfig({...config,detection_threshold:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
+<h3 className="font-medium">4. Detection & results</h3>{select('Detection acceptance mask',config.detection_input,value=>setConfig({...config,detection_input:value}),['raw','segformer','averaged'])}<p className="mt-2 text-xs text-slate-400">YOLO always receives the raw camera frame. Only boxes whose ground point falls inside this binary mask are shown and tracked.</p>{select('Visualization output',config.visualization_input,value=>setConfig({...config,visualization_input:value as CameraPipelineSettings['visualization_input']}),['raw','labelme','segformer','averaged','results'])}<label className="mt-2 block text-sm">Confidence<input type="number" min=".1" max="1" step=".05" value={config.detection_threshold} onChange={e=>setConfig({...config,detection_threshold:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-ink p-2"/>
 </label>
 </section>
 </div>
@@ -417,6 +429,17 @@ function PipelineTimeline({states,scrapeInterval}:{states:TimedPipelineState[];s
 </div>}{grouped.length?<><div className="mt-5 flex gap-2 border-b border-line">{(['occupancy','average','detections'] as const).map(tab=><button key={tab} onClick={()=>setMetricTab(tab)} className={`px-3 py-2 text-sm capitalize ${metricTab===tab?'border-b-2 border-accent text-accent':'text-slate-400'}`}>{tab==='average'?'Average mask':tab}</button>)}</div><div className="mt-4 overflow-x-auto"><div style={{minWidth:`${Math.max(100,grouped.length/visibleBars*100)}%`}}><p className="mb-2 text-xs text-slate-400">{metric.label}</p><div className="flex h-56 items-end gap-px">{grouped.map((item,index)=>{const value=metric.value(item);return <div key={index} title={`${item.key}\n${metric.label}: ${metric.format(value)}`} className={`min-w-1 flex-1 ${metric.color}`} style={{height:`${Math.max(2,value/metric.scale*100)}%`}}/>})}</div></div></div></>:<p className="mt-4 text-sm text-slate-400">No frames fall within this time range.</p>}</div>
 }
 
+function OccupancyLineChart({frames}:{frames:Frame[]}) {
+  const history=frames.slice(-100)
+  const points=(rate:(frame:Frame)=>number|null|undefined)=>history.map((frame,index)=>({x:history.length>1?index/(history.length-1)*100:50,y:rate(frame),timestamp:frame.timestamp})).filter((point):point is {x:number;y:number;timestamp:string}=>point.y != null).map(point=>`${point.x.toFixed(2)},${(100-point.y*100).toFixed(2)}`).join(' ')
+  const pixelPoints=points(frame=>frame.occupancy?.rate)
+  const groundPoints=points(frame=>frame.occupancy?.height_adjusted?.rate)
+  return <section className="mt-5 rounded-xl border border-line bg-panel p-5">
+    <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="font-semibold">Occupancy over time</h2><p className="text-sm text-slate-400">Each point is a processed frame; both lines use the same 0-100% scale.</p></div><div className="flex gap-4 text-xs"><span className="flex items-center gap-2"><i className="h-0.5 w-5 bg-amber-400"/>Pixel occupancy</span><span className="flex items-center gap-2"><i className="h-0.5 w-5 bg-accent"/>Ground-truth occupancy</span></div></div>
+    {history.length?<div className="mt-4"><svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-64 w-full overflow-visible rounded bg-ink" role="img" aria-label="Pixel and ground-truth occupancy line chart"><line x1="0" y1="0" x2="100" y2="0" stroke="#334155" strokeWidth="0.4"/><line x1="0" y1="50" x2="100" y2="50" stroke="#334155" strokeWidth="0.4"/><line x1="0" y1="100" x2="100" y2="100" stroke="#334155" strokeWidth="0.4"/>{pixelPoints&&<polyline points={pixelPoints} fill="none" stroke="#fbbf24" strokeWidth="1.3" vectorEffect="non-scaling-stroke"/>}{groundPoints&&<polyline points={groundPoints} fill="none" stroke="#44d7b6" strokeWidth="1.3" vectorEffect="non-scaling-stroke"/>}</svg><div className="mt-1 flex justify-between text-xs text-slate-500"><span>100%</span><span>50%</span><span>0%</span></div>{!groundPoints&&<p className="mt-2 text-xs text-amber-300">Ground-truth points will appear after a newly processed calibrated frame is available.</p>}</div>:<p className="mt-4 text-sm text-slate-400">No occupancy frames are available yet.</p>}
+  </section>
+}
+
 function Visualizations({frames,api,cameraId}:{frames:Frame[];api:string;cameraId?:number}) {
   const [index,setIndex]=useState(Math.max(0,frames.length-1)), [data,setData]=useState<any>(), [selected,setSelected]=useState(''), [view,setView]=useState<'interactive'|'3d'>('interactive'), [calibration,setCalibration]=useState<any>()
   const canvas=useRef<HTMLCanvasElement>(null); const frame=frames[index]
@@ -427,7 +450,7 @@ function Visualizations({frames,api,cameraId}:{frames:Frame[];api:string;cameraI
   const click=(event:React.MouseEvent<HTMLCanvasElement>)=>{if(!canvas.current||!data)return;const bounds=canvas.current.getBoundingClientRect(),x=(event.clientX-bounds.left)*canvas.current.width/bounds.width,y=(event.clientY-bounds.top)*canvas.current.height/bounds.height;for(const [name,stage] of Object.entries(data.stages||{}) as any){for(const item of stage.polygons||[]){const points=item.points||[];let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const [xi,yi]=points[i],[xj,yj]=points[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside}if(inside){setSelected(`${name}: ${item.class||'mask region'} · ${points.length} points`);return}}}setSelected('No visualization polygon at this point.')}
   if(!frame)return <div className="rounded-xl border border-line p-10 text-center text-slate-400">No frames available.</div>
   const calibrated=calibration?.ground_plane_image_points?.length>=4&&calibration?.ground_plane_world_points?.length>=4
-  return <section className="rounded-xl border border-line bg-panel p-5"><div className="flex gap-2 border-b border-line"><button onClick={()=>setView('interactive')} className={`px-3 py-2 text-sm ${view==='interactive'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>Interactive polygons</button><button onClick={()=>setView('3d')} className={`px-3 py-2 text-sm ${view==='3d'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>3D ground plane</button></div>{view==='interactive'?<><h2 className="mt-4 text-xl font-semibold">Interactive visualizations</h2><p className="mt-1 text-sm text-slate-400">Click a colored polygon to inspect its stage and shape.</p>{data?<canvas ref={canvas} onClick={click} className="mt-4 max-h-[70vh] w-full cursor-crosshair rounded bg-ink object-contain"/>:<p className="mt-4 text-sm text-slate-400">This frame predates visualization JSON. Wait for a newly processed frame.</p>}</>:<div className="mt-4 rounded-lg border border-line bg-ink p-6"><h2 className="text-xl font-semibold">3D ground-plane view</h2>{calibrated?<><p className="mt-2 text-sm text-slate-300">Calibration is ready: {calibration.ground_plane_image_points.length} image-to-meter point pairs are configured for this camera.</p><p className="mt-4 text-sm text-slate-400">The calibrated polygon projection will appear here for newly generated visualization frames.</p></>:<p className="mt-2 text-sm text-amber-300">Calibration required. Add at least four matching image and world-meter points in Vision → Ground-plane calibration, then save the camera pipeline.</p>}</div>}<div className="mt-3 flex flex-wrap justify-between gap-3 text-sm"><span>{selected}</span><span>{index+1}/{frames.length}</span></div><input className="mt-3 w-full accent-[#44d7b6]" type="range" min="0" max={frames.length-1} value={index} onChange={e=>setIndex(Number(e.target.value))}/></section>
+  return <><section className="rounded-xl border border-line bg-panel p-5"><div className="flex gap-2 border-b border-line"><button onClick={()=>setView('interactive')} className={`px-3 py-2 text-sm ${view==='interactive'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>Interactive polygons</button><button onClick={()=>setView('3d')} className={`px-3 py-2 text-sm ${view==='3d'?'border-b-2 border-accent text-accent':'text-slate-400'}`}>3D ground plane</button></div>{view==='interactive'?<><h2 className="mt-4 text-xl font-semibold">Interactive visualizations</h2><p className="mt-1 text-sm text-slate-400">Click a colored polygon to inspect its stage and shape.</p>{data?<canvas ref={canvas} onClick={click} className="mt-4 max-h-[70vh] w-full cursor-crosshair rounded bg-ink object-contain"/>:<p className="mt-4 text-sm text-slate-400">This frame predates visualization JSON. Wait for a newly processed frame.</p>}</>:<div className="mt-4 rounded-lg border border-line bg-ink p-6"><h2 className="text-xl font-semibold">3D ground-plane view</h2>{calibrated?<><p className="mt-2 text-sm text-slate-300">Calibration is ready: {calibration.ground_plane_image_points.length} image-to-meter point pairs are configured for this camera.</p><p className="mt-4 text-sm text-slate-400">The calibrated polygon projection will appear here for newly generated visualization frames.</p></>:<p className="mt-2 text-sm text-amber-300">Calibration required. Add at least four matching image and world-meter points in Vision → Ground-plane calibration, then save the camera pipeline.</p>}</div>}<div className="mt-3 flex flex-wrap justify-between gap-3 text-sm"><span>{selected}</span><span>{index+1}/{frames.length}</span></div><input className="mt-3 w-full accent-[#44d7b6]" type="range" min="0" max={frames.length-1} value={index} onChange={e=>setIndex(Number(e.target.value))}/></section><OccupancyLineChart frames={frames}/></>
 }
 
 function App() {
@@ -566,7 +589,8 @@ function App() {
 <div className="mt-5 grid gap-4 lg:grid-cols-5">{([['Raw frame','raw'],['LabelMe mask','labelme'],['SegFormer mask','masked'],['Final averaged mask','averaged']] as const).map(([label,key])=>
 <article key={key} className="overflow-hidden rounded-xl border border-line bg-panel">
 <div className="p-4 font-medium">{label}</div>{asset(latest[key])?<img className="aspect-video w-full object-cover" src={asset(latest[key])}/>:<div className="grid aspect-video place-items-center text-slate-500">No asset yet</div>}</article>)}<DetectionResultCard cameraId={selected} src={asset(latest.results)}/></div>
-<p className="mt-4 text-sm text-slate-400">Latest frame: {new Date(latest.timestamp).toLocaleString()} · {latest.vehicle_count} detections{latest.occupancy?.rate != null ? ` · Parking occupancy ${(latest.occupancy.rate*100).toFixed(1)}% (${latest.occupancy.occupied_pixels.toLocaleString()} occupied / ${latest.occupancy.parking_pixels.toLocaleString()} parking pixels)` : ' · Add a LabelMe parking annotation to calculate occupancy.'}</p>
+<p className="mt-4 text-sm text-slate-400">Latest frame: {new Date(latest.timestamp).toLocaleString()} · {latest.vehicle_count} detections</p>
+<div className="mt-3"><OccupancyRates occupancy={latest.occupancy}/></div>
 </>:<>
 <CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/>
 <div className="mt-5 rounded-xl border border-line p-10 text-center text-slate-400">No saved frames are available for {selectedCamera?.name ?? 'this camera'}.</div>
@@ -580,8 +604,9 @@ function App() {
 <Metric label="Frames evaluated" value={summary?.frame_count ?? '—'} icon={<Eye size={18}/>}/>
 </div>
 <div className="mt-6 rounded-xl border border-line bg-panel p-5">
-<h3 className="font-medium">Latest pipeline state</h3>{pipelineState?<div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-<Metric label="Parking occupancy" value={pipelineState.occupancy?.rate != null?`${(pipelineState.occupancy.rate*100).toFixed(1)}%`:'—'} icon={<Activity size={18}/>}/>
+<h3 className="font-medium">Latest pipeline state</h3>{pipelineState?<div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+<Metric label="Pixel occupancy" value={pipelineState.occupancy?.rate != null?`${(pipelineState.occupancy.rate*100).toFixed(1)}%`:'—'} icon={<Activity size={18}/>}/>
+<Metric label="Ground-truth occupancy" value={pipelineState.occupancy?.height_adjusted?.rate != null?`${(pipelineState.occupancy.height_adjusted.rate*100).toFixed(1)}%`:'—'} icon={<Activity size={18}/>}/>
 <Metric label="Parking pixels" value={pipelineState.occupancy?.parking_pixels ?? '—'} icon={<Eye size={18}/>}/>
 <Metric label="Average-mask pixels" value={pipelineState.average_mask?.pixels ?? '—'} icon={<Check size={18}/>}/>
 <Metric label="Detection input" value={pipelineState.detection?.input ?? '—'} icon={<ShieldCheck size={18}/>}/>
