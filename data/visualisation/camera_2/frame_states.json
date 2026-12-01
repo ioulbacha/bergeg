@@ -1,0 +1,177 @@
+[
+  {
+    "frame_id": "cam_2_20261201_105231_013172",
+    "timestamp": "2026-12-01T10:52:31.013172",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 82663,
+      "frame_ratio": 0.0399,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 2,
+      "persistent_vehicle_count": 0,
+      "average_confidence": 0.369
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105316_326501",
+    "timestamp": "2026-12-01T10:53:16.326501",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 54074,
+      "frame_ratio": 0.0261,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 3,
+      "persistent_vehicle_count": 0,
+      "average_confidence": 0.419
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105353_872112",
+    "timestamp": "2026-12-01T10:53:53.872112",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 50454,
+      "frame_ratio": 0.0243,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 3,
+      "persistent_vehicle_count": 3,
+      "average_confidence": 0.23
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105431_414529",
+    "timestamp": "2026-12-01T10:54:31.414529",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 58907,
+      "frame_ratio": 0.0284,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 5,
+      "persistent_vehicle_count": 6,
+      "average_confidence": 0.196
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105510_351731",
+    "timestamp": "2026-12-01T10:55:10.351731",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 54420,
+      "frame_ratio": 0.0262,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 1,
+      "persistent_vehicle_count": 11,
+      "average_confidence": 0.03
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105549_198759",
+    "timestamp": "2026-12-01T10:55:49.198759",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 52722,
+      "frame_ratio": 0.0254,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 1,
+      "persistent_vehicle_count": 10,
+      "average_confidence": 0.049
+    }
+  },
+  {
+    "frame_id": "cam_2_20261201_105627_958633",
+    "timestamp": "2026-12-01T10:56:27.958633",
+    "occupancy": {
+      "parking_pixels": 0,
+      "occupied_pixels": 0,
+      "empty_pixels": 0,
+      "rate": null,
+      "height_adjusted": null
+    },
+    "average_mask": {
+      "enabled": true,
+      "input": "segformer",
+      "pixels": 56223,
+      "frame_ratio": 0.0271,
+      "window_frames": 12,
+      "presence_ratio": 0.7
+    },
+    "detection": {
+      "input": "averaged",
+      "vehicle_count": 2,
+      "persistent_vehicle_count": 9,
+      "average_confidence": 0.086
+    }
+  }
+]

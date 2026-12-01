@@ -1,0 +1,904 @@
+{
+    "cam_3_20261201_105712_497469": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T10:57:12.497469",
+        "vehicle_count": 2,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "averaged"
+        },
+        "occupancy": {
+            "parking_pixels": 0,
+            "occupied_pixels": 0,
+            "empty_pixels": 0,
+            "rate": null,
+            "height_adjusted": null
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_105712_497469_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_105712_497469_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_105712_497469_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 1,
+                "box": [
+                    921.5477294921875,
+                    1009.5814208984375,
+                    1097.7021484375,
+                    1079.98388671875
+                ],
+                "confidence": 0.7456218600273132,
+                "class": "car",
+                "visit_id": "visit-1796122632-000001",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 1,
+                "coverage_ratio": 1.0
+            },
+            {
+                "track_id": 2,
+                "box": [
+                    1136.0482177734375,
+                    782.2153930664062,
+                    1212.1864013671875,
+                    837.1631469726562
+                ],
+                "confidence": 0.654746949672699,
+                "class": "car",
+                "visit_id": "visit-1796122632-000002",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 1,
+                "coverage_ratio": 1.0
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 1,
+            "active_visits": 2
+        },
+        "vehicle_count_filtered": 0,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_105712_497469",
+            "timestamp": "2026-12-01T10:57:12.497469",
+            "occupancy": {
+                "parking_pixels": 0,
+                "occupied_pixels": 0,
+                "empty_pixels": 0,
+                "rate": null,
+                "height_adjusted": null
+            },
+            "average_mask": {
+                "enabled": true,
+                "input": "segformer",
+                "pixels": 88498,
+                "frame_ratio": 0.0427,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "averaged",
+                "vehicle_count": 2,
+                "persistent_vehicle_count": 0,
+                "average_confidence": 0.7
+            }
+        }
+    },
+    "cam_3_20261201_105757_269416": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T10:57:57.269416",
+        "vehicle_count": 2,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "averaged"
+        },
+        "occupancy": {
+            "parking_pixels": 0,
+            "occupied_pixels": 0,
+            "empty_pixels": 0,
+            "rate": null,
+            "height_adjusted": null
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_105757_269416_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_105757_269416_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_105757_269416_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 1,
+                "box": [
+                    921.4038696289062,
+                    1009.8563232421875,
+                    1096.51123046875,
+                    1079.838134765625
+                ],
+                "confidence": 0.6719123125076294,
+                "class": "car",
+                "visit_id": "visit-1796122632-000001",
+                "tracking_source": "detector",
+                "duration_seconds": 44.77,
+                "frames_present": 2,
+                "frames_captured": 2,
+                "coverage_ratio": 1.0
+            },
+            {
+                "track_id": 2,
+                "box": [
+                    1136.3065185546875,
+                    782.1694946289062,
+                    1213.2845458984375,
+                    837.737548828125
+                ],
+                "confidence": 0.6331233978271484,
+                "class": "car",
+                "visit_id": "visit-1796122632-000002",
+                "tracking_source": "detector",
+                "duration_seconds": 44.77,
+                "frames_present": 2,
+                "frames_captured": 2,
+                "coverage_ratio": 1.0
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 2,
+            "active_visits": 2
+        },
+        "vehicle_count_filtered": 2,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_105757_269416",
+            "timestamp": "2026-12-01T10:57:57.269416",
+            "occupancy": {
+                "parking_pixels": 0,
+                "occupied_pixels": 0,
+                "empty_pixels": 0,
+                "rate": null,
+                "height_adjusted": null
+            },
+            "average_mask": {
+                "enabled": true,
+                "input": "segformer",
+                "pixels": 58560,
+                "frame_ratio": 0.0282,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "averaged",
+                "vehicle_count": 2,
+                "persistent_vehicle_count": 2,
+                "average_confidence": 0.653
+            }
+        }
+    },
+    "cam_3_20261201_105835_362128": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T10:58:35.362128",
+        "vehicle_count": 2,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "averaged"
+        },
+        "occupancy": {
+            "parking_pixels": 0,
+            "occupied_pixels": 0,
+            "empty_pixels": 0,
+            "rate": null,
+            "height_adjusted": null
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_105835_362128_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_105835_362128_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_105835_362128_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 1,
+                "box": [
+                    920.9797973632812,
+                    1009.9993896484375,
+                    1096.0140380859375,
+                    1079.95703125
+                ],
+                "confidence": 0.6450567245483398,
+                "class": "car",
+                "visit_id": "visit-1796122632-000001",
+                "tracking_source": "detector",
+                "duration_seconds": 82.86,
+                "frames_present": 3,
+                "frames_captured": 3,
+                "coverage_ratio": 1.0
+            },
+            {
+                "track_id": 2,
+                "box": [
+                    1135.5721435546875,
+                    782.0804443359375,
+                    1213.233642578125,
+                    838.1607055664062
+                ],
+                "confidence": 0.6317317485809326,
+                "class": "car",
+                "visit_id": "visit-1796122632-000002",
+                "tracking_source": "detector",
+                "duration_seconds": 82.86,
+                "frames_present": 3,
+                "frames_captured": 3,
+                "coverage_ratio": 1.0
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 3,
+            "active_visits": 2
+        },
+        "vehicle_count_filtered": 2,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_105835_362128",
+            "timestamp": "2026-12-01T10:58:35.362128",
+            "occupancy": {
+                "parking_pixels": 0,
+                "occupied_pixels": 0,
+                "empty_pixels": 0,
+                "rate": null,
+                "height_adjusted": null
+            },
+            "average_mask": {
+                "enabled": true,
+                "input": "segformer",
+                "pixels": 49728,
+                "frame_ratio": 0.024,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "averaged",
+                "vehicle_count": 2,
+                "persistent_vehicle_count": 2,
+                "average_confidence": 0.638
+            }
+        }
+    },
+    "cam_3_20261201_110104_563011": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:01:04.563011",
+        "vehicle_count": 2,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 0,
+            "occupied_pixels": 0,
+            "empty_pixels": 0,
+            "rate": null,
+            "height_adjusted": null
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110104_563011_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110104_563011_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110104_563011_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 2,
+                "box": [
+                    1136.0802001953125,
+                    782.1649169921875,
+                    1213.2396240234375,
+                    837.8897705078125
+                ],
+                "confidence": 0.4647330343723297,
+                "class": "car",
+                "visit_id": "visit-1796122632-000003",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 4,
+                "coverage_ratio": 0.25
+            },
+            {
+                "track_id": 3,
+                "box": [
+                    922.3345947265625,
+                    948.4804077148438,
+                    1033.94091796875,
+                    1006.9892578125
+                ],
+                "confidence": 0.3234823942184448,
+                "class": "car",
+                "visit_id": "visit-1796122632-000004",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 4,
+                "coverage_ratio": 0.25
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 4,
+            "active_visits": 2
+        },
+        "vehicle_count_filtered": 0,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110104_563011",
+            "timestamp": "2026-12-01T11:01:04.563011",
+            "occupancy": {
+                "parking_pixels": 0,
+                "occupied_pixels": 0,
+                "empty_pixels": 0,
+                "rate": null,
+                "height_adjusted": null
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 52118,
+                "frame_ratio": 0.0251,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 2,
+                "persistent_vehicle_count": 0,
+                "average_confidence": 0.394
+            }
+        }
+    },
+    "cam_3_20261201_110604_698427": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:06:04.698427",
+        "vehicle_count": 1,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 35807,
+            "empty_pixels": 63949,
+            "rate": 0.3589,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 24.6448,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.3545,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110604_698427_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110604_698427_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110604_698427_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 3,
+                "box": [
+                    921.5715942382812,
+                    949.5167236328125,
+                    1028.28662109375,
+                    1005.6421508789062
+                ],
+                "confidence": 0.29829487204551697,
+                "class": "car",
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 5,
+                "coverage_ratio": 0.2
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 5,
+            "active_visits": 1
+        },
+        "vehicle_count_filtered": 0,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110604_698427",
+            "timestamp": "2026-12-01T11:06:04.698427",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 35807,
+                "empty_pixels": 63949,
+                "rate": 0.3589,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 24.6448,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.3545,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 21506,
+                "frame_ratio": 0.0104,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 1,
+                "persistent_vehicle_count": 0,
+                "average_confidence": 0.298
+            }
+        }
+    },
+    "cam_3_20261201_110648_405989": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:06:48.405989",
+        "vehicle_count": 1,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 36229,
+            "empty_pixels": 63527,
+            "rate": 0.3632,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 24.1068,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.3468,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110648_405989_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110648_405989_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110648_405989_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 3,
+                "box": [
+                    922.3992919921875,
+                    949.9557495117188,
+                    1027.5667724609375,
+                    1005.4166259765625
+                ],
+                "confidence": 0.3111264109611511,
+                "class": "car",
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "detector",
+                "duration_seconds": 43.71,
+                "frames_present": 2,
+                "frames_captured": 6,
+                "coverage_ratio": 0.3333
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 6,
+            "active_visits": 1
+        },
+        "vehicle_count_filtered": 1,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110648_405989",
+            "timestamp": "2026-12-01T11:06:48.405989",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 36229,
+                "empty_pixels": 63527,
+                "rate": 0.3632,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 24.1068,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.3468,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 21561,
+                "frame_ratio": 0.0104,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 1,
+                "persistent_vehicle_count": 1,
+                "average_confidence": 0.311
+            }
+        }
+    },
+    "cam_3_20261201_110728_101226": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:07:28.101226",
+        "vehicle_count": 1,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 36740,
+            "empty_pixels": 63016,
+            "rate": 0.3683,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 25.6113,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.3684,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110728_101226_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110728_101226_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110728_101226_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 3,
+                "box": [
+                    921.6853637695312,
+                    950.0423583984375,
+                    1026.9464111328125,
+                    1005.7885131835938
+                ],
+                "confidence": 0.30048075318336487,
+                "class": "car",
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "detector",
+                "duration_seconds": 83.4,
+                "frames_present": 3,
+                "frames_captured": 7,
+                "coverage_ratio": 0.4286
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 7,
+            "active_visits": 1
+        },
+        "vehicle_count_filtered": 1,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110728_101226",
+            "timestamp": "2026-12-01T11:07:28.101226",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 36740,
+                "empty_pixels": 63016,
+                "rate": 0.3683,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 25.6113,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.3684,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 23177,
+                "frame_ratio": 0.0112,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 1,
+                "persistent_vehicle_count": 1,
+                "average_confidence": 0.3
+            }
+        }
+    },
+    "cam_3_20261201_110806_472381": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:08:06.472381",
+        "vehicle_count": 0,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 38734,
+            "empty_pixels": 61022,
+            "rate": 0.3883,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 27.0246,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.3888,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110806_472381_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110806_472381_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110806_472381_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "box": [
+                    921.6853637695312,
+                    950.0423583984375,
+                    1026.9464111328125,
+                    1005.7885131835938
+                ],
+                "class": "car",
+                "confidence": 0.0,
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "box_recheck",
+                "duration_seconds": 121.77,
+                "frames_present": 4,
+                "frames_captured": 8,
+                "coverage_ratio": 0.5
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 8,
+            "active_visits": 1
+        },
+        "vehicle_count_filtered": 1,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110806_472381",
+            "timestamp": "2026-12-01T11:08:06.472381",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 38734,
+                "empty_pixels": 61022,
+                "rate": 0.3883,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 27.0246,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.3888,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 22953,
+                "frame_ratio": 0.0111,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 0,
+                "persistent_vehicle_count": 1,
+                "average_confidence": 0.0
+            }
+        }
+    },
+    "cam_3_20261201_110844_469450": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:08:44.469450",
+        "vehicle_count": 0,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 37491,
+            "empty_pixels": 62265,
+            "rate": 0.3758,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 26.3921,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.3797,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110844_469450_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110844_469450_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110844_469450_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "box": [
+                    921.6853637695312,
+                    950.0423583984375,
+                    1026.9464111328125,
+                    1005.7885131835938
+                ],
+                "class": "car",
+                "confidence": 0.0,
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "box_recheck",
+                "duration_seconds": 159.77,
+                "frames_present": 5,
+                "frames_captured": 9,
+                "coverage_ratio": 0.5556
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 9,
+            "active_visits": 1
+        },
+        "vehicle_count_filtered": 1,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110844_469450",
+            "timestamp": "2026-12-01T11:08:44.469450",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 37491,
+                "empty_pixels": 62265,
+                "rate": 0.3758,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 26.3921,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.3797,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 21984,
+                "frame_ratio": 0.0106,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 0,
+                "persistent_vehicle_count": 1,
+                "average_confidence": 0.0
+            }
+        }
+    },
+    "cam_3_20261201_110921_952580": {
+        "camera_id": 3,
+        "timestamp": "2026-12-01T11:09:21.952580",
+        "vehicle_count": 1,
+        "processing_mode": "full",
+        "temporal_filter": {
+            "window_frames": 12,
+            "presence_ratio": 0.7,
+            "detection_input": "segformer"
+        },
+        "occupancy": {
+            "parking_pixels": 99756,
+            "occupied_pixels": 43124,
+            "empty_pixels": 56632,
+            "rate": 0.4323,
+            "height_adjusted": {
+                "occupied_ground_area_m2": 28.5119,
+                "parking_ground_area_m2": 69.5132,
+                "rate": 0.4102,
+                "calibration_points": 4
+            }
+        },
+        "model_errors": [],
+        "file_paths": {
+            "raw": "raw/camera_3/cam_3_20261201_110921_952580_raw.jpg",
+            "visualization": "visualisation/camera_3/cam_3_20261201_110921_952580_visualization.json",
+            "results": "results/camera_3/cam_3_20261201_110921_952580_results.jpg",
+            "vis_bar": "visualisation/camera_3/vehicle_stay_durations.png",
+            "vis_boxplot": "visualisation/camera_3/vehicle_stay_boxplot.png",
+            "vis_cumulative": "visualisation/camera_3/cumulative_tracking_stats.png"
+        },
+        "detections": [
+            {
+                "track_id": 4,
+                "box": [
+                    1031.614501953125,
+                    687.6317749023438,
+                    1103.150634765625,
+                    740.9620361328125
+                ],
+                "confidence": 0.6706598997116089,
+                "class": "car",
+                "visit_id": "visit-1796122632-000006",
+                "tracking_source": "detector",
+                "duration_seconds": 0.0,
+                "frames_present": 1,
+                "frames_captured": 10,
+                "coverage_ratio": 0.1
+            },
+            {
+                "box": [
+                    921.6853637695312,
+                    950.0423583984375,
+                    1026.9464111328125,
+                    1005.7885131835938
+                ],
+                "class": "car",
+                "confidence": 0.0,
+                "visit_id": "visit-1796122632-000005",
+                "tracking_source": "box_recheck",
+                "duration_seconds": 197.25,
+                "frames_present": 6,
+                "frames_captured": 10,
+                "coverage_ratio": 0.6
+            }
+        ],
+        "tracking_metrics": {
+            "captured_frames": 10,
+            "active_visits": 2
+        },
+        "vehicle_count_filtered": 1,
+        "pipeline_state": {
+            "frame_id": "cam_3_20261201_110921_952580",
+            "timestamp": "2026-12-01T11:09:21.952580",
+            "occupancy": {
+                "parking_pixels": 99756,
+                "occupied_pixels": 43124,
+                "empty_pixels": 56632,
+                "rate": 0.4323,
+                "height_adjusted": {
+                    "occupied_ground_area_m2": 28.5119,
+                    "parking_ground_area_m2": 69.5132,
+                    "rate": 0.4102,
+                    "calibration_points": 4
+                }
+            },
+            "average_mask": {
+                "enabled": false,
+                "input": "segformer",
+                "pixels": 25837,
+                "frame_ratio": 0.0125,
+                "window_frames": 12,
+                "presence_ratio": 0.7
+            },
+            "detection": {
+                "input": "segformer",
+                "vehicle_count": 1,
+                "persistent_vehicle_count": 1,
+                "average_confidence": 0.335
+            }
+        }
+    }
+}

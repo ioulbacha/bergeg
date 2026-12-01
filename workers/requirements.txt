@@ -21,3 +21,4 @@ requests
 webdriver-manager
 timm
 lapx>=0.5.2
+yt-dlp

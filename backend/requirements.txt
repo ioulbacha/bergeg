@@ -9,3 +9,4 @@ opencv-python-headless==4.9.0.80
 ultralytics==8.1.29
 numpy==1.26.4
 email-validator==2.2.0
+yt-dlp

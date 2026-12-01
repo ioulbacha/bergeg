@@ -3,8 +3,7 @@ docker system prune -f
 cd data
 rm -rf labelme/* masked/* raw/* results/* mapping/* visualisation/* labelme_visualisation/* labelme/* averaged/*
 cd ..
-cd data
-docker compose up -dat
+docker compose up -d
 MSYS_NO_PATHCONV=1 docker compose exec -u 0 labelme_workspace chmod -R 777 /data/labelme
 
 
@@ -18,4 +17,25 @@ find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' -not -path './
 
 labelme /data/labelme/camera_1/images
 
-MSYS_NO_PATHCONV=1 docker compose exec -u 0 labelme_workspace chmod -R 777 /data/labelme
+
+#### ground truth
+image points
+[[270.6,101.8],[283.3,107.1],[274.8,246.3],[244.5,240.4]]
+world points
+[[0,0],[3,0],[3,12],[0,12]]
+
+####
+[[152.7,104.0],[169.0,97.3],[356.7,178.0],[345.7,189.0]]
+
+[[0,0],[3,0],[3,30],[0,30]]
+
+
+###
+#######cam streamer
+MSYS_NO_PATHCONV=1 docker compose exec celery_worker head -n 40 /app/backend/../requirements.txt 2>/dev/null || cat workers/Dockerfile
+docker compose up -d
+
+image points
+[[412.4,318.2],[468.9,324.5],[456.1,542.8],[384.7,531.6]]
+world points
+[[0,0],[3,0],[3,10],[0,10]]

@@ -1,6 +1,8 @@
 import hashlib
 import os
+import subprocess
 import time
+from urllib.parse import urlparse
 import cv2
 import numpy as np
 import requests
@@ -9,7 +11,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
-
+import sys
 
 class ImageScraper:
     # Add SHA-256 hex digests of known "rendering / loading / offline" images here
@@ -20,9 +22,19 @@ class ImageScraper:
     MIN_SHARPNESS = 15.0
     BLOCK_DUPLICATE_CONSECUTIVE_FRAMES = True
 
+    # Class-level cache for resolved stream URLs: {source_url: (stream_url, resolved_at)}
+    _STREAM_CACHE: dict[str, tuple[str, float]] = {}
+    STREAM_CACHE_TTL_SECONDS = 180.0
+    STREAM_FORMAT_SELECTOR = "270/232/bv*"
+
     def __init__(self, url: str):
         self.url = url
         self._last_accepted_hash = None
+        self.driver = None
+
+        if self._is_stream_embed_url(self.url):
+            print(f"[INFO] Detected embed/YouTube stream URL; skipping Selenium for {self.url}", flush=True)
+            return
 
         # Configure Headless Chrome Options
         chrome_options = Options()
@@ -56,6 +68,112 @@ class ImageScraper:
             self.driver.get(self.url)
         except Exception as e:
             print(f"[WARN] Initial page load timeout or error for {self.url}: {e}", flush=True)
+
+    @staticmethod
+    def _is_stream_embed_url(url: str) -> bool:
+        host = (urlparse(url or "").netloc or "").lower()
+        return any(
+            domain in host
+            for domain in ("camstreamer.com", "youtube.com", "youtu.be")
+        )
+
+    def _resolve_stream_url(self, force_refresh: bool = False) -> str:
+        now = time.monotonic()
+        cached = self._STREAM_CACHE.get(self.url)
+        if not force_refresh and cached is not None:
+            stream_url, resolved_at = cached
+            if (now - resolved_at) < self.STREAM_CACHE_TTL_SECONDS:
+                return stream_url
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "-f",
+            self.STREAM_FORMAT_SELECTOR,
+            "-g",
+            self.url,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=True)
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise RuntimeError(f"yt-dlp returned no playable stream URL for {self.url}")
+
+        stream_url = lines[0]
+        self._STREAM_CACHE[self.url] = (stream_url, now)
+        return stream_url
+
+    @staticmethod
+    def _grab_stream_frame_bytes(stream_url: str, timeout: int = 20) -> bytes | None:
+        cmd = [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            stream_url,
+            "-frames:v",
+            "1",
+            "-update",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-q:v",
+            "2",
+            "pipe:1",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        return proc.stdout
+
+    def _fetch_stream_frame(self):
+        """Fetch and validate a single frame from CamStreamer / YouTube via yt-dlp + ffmpeg."""
+        for attempt in range(1, 4):
+            try:
+                print(f"[Scraper] stream fetch attempt {attempt}/3", flush=True)
+                force_refresh = attempt > 1
+                stream_url = self._resolve_stream_url(force_refresh=force_refresh)
+                raw_bytes = self._grab_stream_frame_bytes(stream_url)
+
+                if not raw_bytes and not force_refresh:
+                    print("[Scraper] cached stream URL failed; forcing fresh yt-dlp resolution", flush=True)
+                    stream_url = self._resolve_stream_url(force_refresh=True)
+                    raw_bytes = self._grab_stream_frame_bytes(stream_url)
+
+                if not raw_bytes:
+                    print("[Scraper] rejected: ffmpeg returned empty frame bytes", flush=True)
+                    continue
+
+                frame = cv2.imdecode(np.frombuffer(raw_bytes, np.uint8), cv2.IMREAD_COLOR)
+                if frame is None or frame.size == 0:
+                    print("[Scraper] rejected: stream frame could not be decoded as an image", flush=True)
+                    continue
+
+                height, width = frame.shape[:2]
+                if width < 64 or height < 64:
+                    print(f"[Scraper] rejected: image is too small ({width}x{height})", flush=True)
+                    continue
+
+                is_bad, detail = self._is_rendering_or_placeholder(frame, raw_bytes, stream_url)
+                if is_bad:
+                    print(f"[Scraper] rejected rendering/placeholder frame: {detail}", flush=True)
+                    time.sleep(1)
+                    continue
+
+                self._last_accepted_hash = detail
+                print(
+                    f"[Scraper] accepted stream image: {width}x{height}, {len(raw_bytes)} bytes",
+                    flush=True,
+                )
+                return frame
+            except Exception as err:
+                print(f"[Scraper] stream attempt {attempt}/3 failed: {err}", flush=True)
+
+        print("[Scraper] no valid stream frame was captured; no frame will be stored", flush=True)
+        return None
 
     def _wait_for_image_ready(self, timeout: int = 8):
         """Wait until #Image1 exists and has finished loading with valid natural dimensions."""
@@ -110,7 +228,10 @@ class ImageScraper:
         return False, digest
 
     def fetch_frame(self):
-        """Fetch only verified, non-rendering camera image bytes via #Image1."""
+        """Fetch only verified, non-rendering camera image bytes via #Image1 or stream resolver."""
+        if self._is_stream_embed_url(self.url):
+            return self._fetch_stream_frame()
+
         last_img_url = None
         for attempt in range(1, 4):
             try:
@@ -192,6 +313,8 @@ class ImageScraper:
                 print("[INFO] ChromeDriver successfully closed.", flush=True)
             except Exception as e:
                 print(f"[WARN] Exception while closing driver: {e}", flush=True)
+            finally:
+                self.driver = None
 
     def __del__(self):
         self.close()

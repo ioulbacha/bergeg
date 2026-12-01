@@ -89,6 +89,10 @@ class CameraPipelineConfig(BaseModel):
     temporal_presence_ratio: float = Field(default=0.7, ge=0.05, le=1.0)
     detection_input: Literal["raw", "labelme", "segformer", "averaged"] = "averaged"
     visualization_input: Literal["raw", "labelme", "segformer", "averaged", "results"] = "results"
+    tracking_enabled: bool = True
+    tracking_overlap_threshold: float = Field(default=0.95, ge=0.05, le=1.0)
+    tracking_max_gap_seconds: float = Field(default=75.0, ge=1.0, le=600.0)
+    tracking_box_presence_ratio: float = Field(default=0.05, ge=0.0, le=1.0)
     # Four or more matching points: [image_x, image_y] -> [meters_x, meters_y].
     ground_plane_image_points: List[List[float]] = Field(default_factory=list)
     ground_plane_world_points: List[List[float]] = Field(default_factory=list)

@@ -328,8 +328,22 @@ class ParkingVisitTracker:
         union = max(0, first[2]-first[0]) * max(0, first[3]-first[1]) + max(0, second[2]-second[0]) * max(0, second[3]-second[1]) - intersection
         return intersection / union if union else 0.0
 
-    def update(self, detections, now):
+    @staticmethod
+    def _box_has_vehicle(mask, box, minimum_ratio):
+        if mask is None:
+            return False
+        height, width = mask.shape[:2]
+        x1, y1, x2, y2 = [max(0, int(value)) for value in box]
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            return False
+        return cv2.countNonZero(mask[y1:y2, x1:x2]) / ((x2-x1) * (y2-y1)) >= minimum_ratio
+
+    def update(self, detections, now, vehicle_mask=None, overlap_threshold=0.95, max_gap_seconds=None, box_presence_ratio=0.05, enabled=True):
+        """Link detector boxes and retain a visit when its old box still has vehicle pixels."""
         self.frame_count += 1
+        if max_gap_seconds is not None:
+            self.max_gap_seconds = max_gap_seconds
         for visit_id in list(self.active):
             if now - self.active[visit_id]["last_seen"] > self.max_gap_seconds:
                 del self.active[visit_id]
@@ -338,7 +352,7 @@ class ParkingVisitTracker:
             track_id = detection.get("track_id")
             visit_id = next((key for key, visit in self.active.items() if visit.get("raw_track_id") == track_id and track_id is not None), None)
             if visit_id is None:
-                candidates = [(key, visit) for key, visit in self.active.items() if key not in claimed and visit["class"] == detection.get("class") and self._iou(visit["box"], detection["box"]) >= 0.45]
+                candidates = [(key, visit) for key, visit in self.active.items() if key not in claimed and visit["class"] == detection.get("class") and self._iou(visit["box"], detection["box"]) >= overlap_threshold]
                 visit_id = max(candidates, key=lambda pair: self._iou(pair[1]["box"], detection["box"]))[0] if candidates else None
             if visit_id is None:
                 visit_id = f"visit-{self.session_id}-{self.next_visit:06d}"
@@ -351,7 +365,19 @@ class ParkingVisitTracker:
             visit.update({"last_seen": now, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id})
             visit["frames_present"] += 1
             claimed.add(visit_id)
-            detection.update({"visit_id": visit_id, "duration_seconds": round(visit["observed_seconds"], 2), "frames_present": visit["frames_present"], "frames_captured": self.frame_count, "coverage_ratio": round(visit["frames_present"] / self.frame_count, 4)})
+            detection.update({"visit_id": visit_id, "tracking_source": "detector", "duration_seconds": round(visit["observed_seconds"], 2), "frames_present": visit["frames_present"], "frames_captured": self.frame_count, "coverage_ratio": round(visit["frames_present"] / self.frame_count, 4)})
+        # When YOLO misses a vehicle, continue its visit only if the SegFormer
+        # vehicle mask still occupies enough of the prior bounding box.
+        if enabled:
+            for visit_id, visit in self.active.items():
+                if visit_id in claimed or not self._box_has_vehicle(vehicle_mask, visit["box"], box_presence_ratio):
+                    continue
+                gap = now - visit["last_seen"]
+                if visit["frames_present"] and gap <= self.max_gap_seconds:
+                    visit["observed_seconds"] += gap
+                visit["last_seen"] = now
+                visit["frames_present"] += 1
+                detections.append({"box": visit["box"].copy(), "class": visit["class"], "confidence": 0.0, "visit_id": visit_id, "tracking_source": "box_recheck", "duration_seconds": round(visit["observed_seconds"], 2), "frames_present": visit["frames_present"], "frames_captured": self.frame_count, "coverage_ratio": round(visit["frames_present"] / self.frame_count, 4)})
         return {"captured_frames": self.frame_count, "active_visits": len(self.active)}
 
 
@@ -649,7 +675,13 @@ def process_video_stream(self, camera_id: int, url: str):
 
                     all_boxes = detections.get("boxes", [])
 
-                    frame_metrics = visit_tracker.update(all_boxes, current_dt.timestamp())
+                    frame_metrics = visit_tracker.update(
+                        all_boxes, current_dt.timestamp(), vehicle_mask=vehicle_mask,
+                        enabled=bool(config.get("tracking_enabled", True)),
+                        overlap_threshold=float(config.get("tracking_overlap_threshold", 0.95)),
+                        max_gap_seconds=float(config.get("tracking_max_gap_seconds", 75.0)),
+                        box_presence_ratio=float(config.get("tracking_box_presence_ratio", 0.05)),
+                    )
                     for det in all_boxes:
                         print(
                             f"[Tracking] {det['visit_id']}: frames_present={det['frames_present']}/"
@@ -662,38 +694,28 @@ def process_video_stream(self, camera_id: int, url: str):
                     frame_uid = f"cam_{camera_id}_{timestamp_str}"
 
                     raw_path = os.path.join(camera_raw_dir, f"{frame_uid}_raw.jpg")
-                    labelme_path = os.path.join(camera_labelme_dir, f"{frame_uid}_labelme.jpg")
-                    masked_path = os.path.join(camera_masked_dir, f"{frame_uid}_masked.jpg")
-                    averaged_path = os.path.join(camera_averaged_dir, f"{frame_uid}_averaged.jpg")
-                    result_path = os.path.join(camera_results_dir, f"{frame_uid}_results.jpg")
                     visualization_json_path = os.path.join(camera_vis_dir, f"{frame_uid}_visualization.json")
                     mapping_path = os.path.join(
                         camera_mapping_dir, f"{camera.id}_mapping.json"
                     )
 
-                    visualization_input = config.get("visualization_input", "results")
-                    visual_source = stage_frames.get(visualization_input, frame) if visualization_input != "results" else frame
-                    annotated_frame = draw_bounding_boxes(visual_source, all_boxes)
-
                     cv2.imwrite(raw_path, frame)
-                    cv2.imwrite(labelme_path, labelme_preview)
-                    cv2.imwrite(masked_path, segformer_masked)
-                    cv2.imwrite(averaged_path, averaged_preview)
-                    cv2.imwrite(result_path, annotated_frame)
                     visualization_payload = {
                         "frame_id": frame_uid,
                         "timestamp": current_dt.isoformat(),
+                        "source": {"raw_frame": os.path.relpath(raw_path, DATA_ROOT)},
                         "stages": {
                             "labelme": {"color": "#ffb400", "polygons": mask_polygons(annotated_parking_mask if use_labelme else None)},
                             "segformer": {"color": "#ff3b30", "polygons": mask_polygons(vehicle_mask)},
                             "averaged": {"color": "#3cd270", "polygons": mask_polygons(binary_mask)},
-                            "detections": {"color": "#39ff88", "polygons": detection_polygons(all_boxes)},
+                            "detections": {"color": "#39ff88", "polygons": detection_polygons([item for item in all_boxes if item.get("tracking_source") != "box_recheck"])},
+                            "tracking": {"color": "#60a5fa", "polygons": detection_polygons([item for item in all_boxes if item.get("visit_id")])},
                         },
                     }
                     with open(visualization_json_path, "w") as visualization_file:
                         json.dump(visualization_payload, visualization_file, indent=2)
 
-                    for p in (raw_path, labelme_path, masked_path, averaged_path, result_path):
+                    for p in (raw_path, visualization_json_path):
                         try:
                             os.chmod(p, 0o666)
                         except Exception:
@@ -714,10 +736,6 @@ def process_video_stream(self, camera_id: int, url: str):
                         "model_errors": model_errors,
                         "file_paths": {
                             "raw": os.path.relpath(raw_path, DATA_ROOT),
-                            "labelme": os.path.relpath(labelme_path, DATA_ROOT),
-                            "masked": os.path.relpath(masked_path, DATA_ROOT),
-                            "averaged": os.path.relpath(averaged_path, DATA_ROOT),
-                            "results": os.path.relpath(result_path, DATA_ROOT),
                             "visualization": os.path.relpath(visualization_json_path, DATA_ROOT),
                         },
                         "detections": all_boxes,
