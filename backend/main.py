@@ -7,15 +7,16 @@ import secrets
 import smtplib
 import datetime
 import shutil
+import uuid
 from pathlib import Path
 from typing import List, Optional, Literal
 
 from fastapi import FastAPI, Depends, HTTPException, status, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from celery import Celery
 import redis
 
@@ -23,6 +24,38 @@ import models
 from database import SessionLocal, engine, get_db
 # Initialize database tables automatically on launch
 models.Base.metadata.create_all(bind=engine)
+
+
+def ensure_camera_registration_schema():
+    """Apply the small, backwards-compatible camera-registration migration.
+
+    This project does not yet use a migration runner. `create_all` creates new
+    tables but does not add columns to an existing cameras table, so perform the
+    additive migration here and give every older row a public identifier.
+    """
+    columns = {column["name"] for column in inspect(engine).get_columns("cameras")}
+    additions = {
+        "camera_uid": "VARCHAR(36)",
+        "city": "VARCHAR",
+        "country": "VARCHAR",
+        "postal_code": "VARCHAR",
+    }
+    with engine.begin() as connection:
+        for column, definition in additions.items():
+            if column not in columns:
+                connection.execute(text(f"ALTER TABLE cameras ADD COLUMN {column} {definition}"))
+        rows_without_uid = connection.execute(
+            text("SELECT id FROM cameras WHERE camera_uid IS NULL OR camera_uid = ''")
+        ).scalars().all()
+        for camera_id in rows_without_uid:
+            connection.execute(
+                text("UPDATE cameras SET camera_uid = :camera_uid WHERE id = :id"),
+                {"camera_uid": str(uuid.uuid4()), "id": camera_id},
+            )
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_cameras_camera_uid ON cameras (camera_uid)"))
+
+
+ensure_camera_registration_schema()
 
 app = FastAPI(title="YOLO Smart Mobility Backend API")
 app.add_middleware(
@@ -48,13 +81,28 @@ redis_client = redis.Redis.from_url(CELERY_BROKER_URL, decode_responses=True)
 # --- PYDANTIC SCHEMAS ---
 
 class CameraLink(BaseModel):
-    name: str
-    url: str
+    name: str = Field(min_length=1, max_length=255)
+    url: str = Field(min_length=1, max_length=2048)
+    city: str = Field(min_length=1, max_length=255)
+    country: str = Field(min_length=1, max_length=255)
+    postal_code: str = Field(min_length=1, max_length=32)
+
+    @field_validator("name", "url", "city", "country", "postal_code")
+    @classmethod
+    def reject_blank_values(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank.")
+        return value
 
 class CameraResponse(BaseModel):
     id: int
+    camera_uid: str
     name: str
     url: str
+    city: Optional[str] = None
+    country: Optional[str] = None
+    postal_code: Optional[str] = None
     status: str
     hours_recorded: float
 
@@ -254,7 +302,14 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 @app.post("/cameras/", response_model=CameraResponse, status_code=status.HTTP_201_CREATED)
 def add_camera(camera_data: CameraLink, db: Session = Depends(get_db), user=Depends(require_user)):
     """Registers new camera and dispatches video stream worker."""
-    db_camera = models.Camera(name=camera_data.name, url=camera_data.url, status="active")
+    db_camera = models.Camera(
+        name=camera_data.name.strip(),
+        url=camera_data.url.strip(),
+        city=camera_data.city.strip(),
+        country=camera_data.country.strip(),
+        postal_code=camera_data.postal_code.strip(),
+        status="active",
+    )
     db.add(db_camera)
     db.commit()
     db.refresh(db_camera)
@@ -373,14 +428,27 @@ def camera_analytics(camera_id: int, user=Depends(require_user)):
             visit_id = item.get("visit_id")
             if visit_id:
                 track_ids.add(visit_id)
-                visits[visit_id] = {
-                    "visit_id": visit_id,
-                    "class": item.get("class", "vehicle"),
-                    "frames_present": item.get("frames_present", 0),
-                    "frames_captured": item.get("frames_captured", 0),
-                    "coverage_ratio": item.get("coverage_ratio", 0),
-                    "observed_stay_seconds": item.get("duration_seconds", 0),
-                }
+                if visit_id not in visits:
+                    visits[visit_id] = {
+                        "visit_id": visit_id,
+                        "class": item.get("class", "vehicle"),
+                        "frames_present": item.get("frames_present", 0),
+                        "frames_captured": item.get("frames_captured", 0),
+                        "coverage_ratio": item.get("coverage_ratio", 0),
+                        "observed_stay_seconds": item.get("duration_seconds", 0),
+                        "start_time": record.get("timestamp"),
+                        "end_time": record.get("timestamp"),
+                    }
+                # Mapping records are chronological, but compare explicitly so
+                # imported or manually repaired registries remain correct.
+                previous = visits[visit_id]
+                previous.update({"class": item.get("class", previous["class"]), "frames_present": item.get("frames_present", 0), "frames_captured": item.get("frames_captured", 0), "coverage_ratio": item.get("coverage_ratio", 0), "observed_stay_seconds": item.get("duration_seconds", 0)})
+                timestamp = record.get("timestamp")
+                if timestamp:
+                    if not previous.get("start_time") or timestamp < previous["start_time"]:
+                        previous["start_time"] = timestamp
+                    if not previous.get("end_time") or timestamp > previous["end_time"]:
+                        previous["end_time"] = timestamp
         files = record.get("file_paths", {})
         frames.append({
             "id": frame_id, "timestamp": record.get("timestamp"),
@@ -389,6 +457,7 @@ def camera_analytics(camera_id: int, user=Depends(require_user)):
             "raw": f"/files/{files['raw']}" if files.get("raw") else None,
             "labelme": f"/files/{files['labelme']}" if files.get("labelme") else None,
             "masked": f"/files/{files['masked']}" if files.get("masked") else None,
+            "segmentation_heatmap": f"/files/{files['segmentation_heatmap']}" if files.get("segmentation_heatmap") else None,
             "averaged": f"/files/{files['averaged']}" if files.get("averaged") else None,
             "results": f"/files/{files['results']}" if files.get("results") else None,
             "visualization": f"/files/{files['visualization']}" if files.get("visualization") else None,

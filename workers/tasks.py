@@ -339,8 +339,41 @@ class ParkingVisitTracker:
             return False
         return cv2.countNonZero(mask[y1:y2, x1:x2]) / ((x2-x1) * (y2-y1)) >= minimum_ratio
 
-    def update(self, detections, now, vehicle_mask=None, overlap_threshold=0.95, max_gap_seconds=None, box_presence_ratio=0.05, enabled=True):
-        """Link detector boxes and retain a visit when its old box still has vehicle pixels."""
+    @staticmethod
+    def _appearance(frame, vehicle_mask, box):
+        """Keep a compact colour-and-texture reference from a detected vehicle."""
+        if frame is None:
+            return None
+        height, width = frame.shape[:2]
+        x1, y1, x2, y2 = [max(0, int(value)) for value in box]
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        pixels = cv2.resize(frame[y1:y2, x1:x2], (64, 64), interpolation=cv2.INTER_AREA)
+        foreground = np.full((64, 64), 255, dtype=np.uint8)
+        if vehicle_mask is not None:
+            foreground = cv2.resize(vehicle_mask[y1:y2, x1:x2], (64, 64), interpolation=cv2.INTER_NEAREST)
+        hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv], [0, 1], foreground, [12, 8], [0, 180, 0, 256])
+        cv2.normalize(histogram, histogram)
+        return {"pixels": pixels, "foreground": foreground, "histogram": histogram}
+
+    @staticmethod
+    def _appearance_matches(frame, vehicle_mask, box, reference):
+        """Require the old box to still resemble its detected vehicle, not empty space."""
+        if reference is None:
+            return False
+        current = ParkingVisitTracker._appearance(frame, vehicle_mask, box)
+        if current is None or cv2.countNonZero(current["foreground"]) < 80:
+            return False
+        colour_score = cv2.compareHist(reference["histogram"], current["histogram"], cv2.HISTCMP_CORREL)
+        reference_gray = cv2.cvtColor(reference["pixels"], cv2.COLOR_BGR2GRAY)
+        current_gray = cv2.cvtColor(current["pixels"], cv2.COLOR_BGR2GRAY)
+        texture_score = float(cv2.matchTemplate(current_gray, reference_gray, cv2.TM_CCOEFF_NORMED)[0][0])
+        return colour_score >= 0.45 and texture_score >= 0.20
+
+    def update(self, detections, now, vehicle_mask=None, raw_frame=None, overlap_threshold=0.95, max_gap_seconds=None, box_presence_ratio=0.05, enabled=True):
+        """Link detector boxes and recheck misses using foreground pixels plus appearance."""
         self.frame_count += 1
         if max_gap_seconds is not None:
             self.max_gap_seconds = max_gap_seconds
@@ -357,20 +390,25 @@ class ParkingVisitTracker:
             if visit_id is None:
                 visit_id = f"visit-{self.session_id}-{self.next_visit:06d}"
                 self.next_visit += 1
-                self.active[visit_id] = {"first_seen": now, "last_seen": now, "observed_seconds": 0.0, "frames_present": 0, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id}
+                self.active[visit_id] = {"first_seen": now, "last_seen": now, "observed_seconds": 0.0, "frames_present": 0, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id, "appearance": None}
             visit = self.active[visit_id]
             gap = now - visit["last_seen"]
             if visit["frames_present"] and gap <= self.max_gap_seconds:
                 visit["observed_seconds"] += gap
             visit.update({"last_seen": now, "box": detection["box"], "class": detection.get("class"), "raw_track_id": track_id})
+            appearance = self._appearance(raw_frame, vehicle_mask, detection["box"])
+            if appearance is not None:
+                visit["appearance"] = appearance
             visit["frames_present"] += 1
             claimed.add(visit_id)
             detection.update({"visit_id": visit_id, "tracking_source": "detector", "duration_seconds": round(visit["observed_seconds"], 2), "frames_present": visit["frames_present"], "frames_captured": self.frame_count, "coverage_ratio": round(visit["frames_present"] / self.frame_count, 4)})
-        # When YOLO misses a vehicle, continue its visit only if the SegFormer
-        # vehicle mask still occupies enough of the prior bounding box.
+        # When YOLO misses a vehicle, foreground pixels alone are not enough:
+        # the saved vehicle's colour and texture must also still match.
         if enabled:
             for visit_id, visit in self.active.items():
-                if visit_id in claimed or not self._box_has_vehicle(vehicle_mask, visit["box"], box_presence_ratio):
+                if (visit_id in claimed or
+                    not self._box_has_vehicle(vehicle_mask, visit["box"], box_presence_ratio) or
+                    not self._appearance_matches(raw_frame, vehicle_mask, visit["box"], visit.get("appearance"))):
                     continue
                 gap = now - visit["last_seen"]
                 if visit["frames_present"] and gap <= self.max_gap_seconds:
@@ -411,12 +449,14 @@ class ParkingAreaMask:
             return None
 
 
-def colored_mask_preview(frame, mask, color, style="normal"):
-    """Tint mask pixels, or the inverse/background, for operator review only."""
+def colored_mask_preview(frame, mask, color, style="normal", restriction_mask=None):
+    """Tint a mask (or its inverse), optionally only inside an acceptance region."""
     preview = frame.copy()
     if mask is not None:
         overlay = frame.copy()
         color_area = mask == 0 if style == "inverted" else mask > 0
+        if restriction_mask is not None:
+            color_area &= restriction_mask > 0
         overlay[color_area] = color
         preview = cv2.addWeighted(frame, 0.55, overlay, 0.45, 0)
     return preview
@@ -603,38 +643,40 @@ def process_video_stream(self, camera_id: int, url: str):
                     # stage supplies only a binary acceptance mask so coloured
                     # review previews never affect inference.
                     detection_input = config.get("detection_input", "averaged")
+                    segformer_enabled = bool(config.get("segformer_enabled", True))
+                    temporal_average_enabled = bool(config.get("temporal_average_enabled", True))
                     annotated_parking_mask = parking_area_mask.for_frame(frame.shape)
                     use_labelme = bool(config.get("labelme_mask_enabled", True)) and annotated_parking_mask is not None
                     # "labelme" denotes this stage's own completed output.
                     labelme_preview = (colored_mask_preview(frame, annotated_parking_mask if use_labelme else None, (255, 180, 0), config.get("labelme_mask_style", "normal"))
                         if config.get("labelme_visualization_input", "labelme") == "labelme" else frame.copy())
-                    use_labelme_as_segformer_input = use_labelme and config.get("segformer_input", "labelme") == "labelme"
-                    # Selecting LabelMe means consuming the completed LabelMe
-                    # stage output (including its normal/inverted preview style),
-                    # rather than rebuilding a separate black-mask image.
-                    segformer_input = labelme_preview if use_labelme_as_segformer_input else frame
+                    # Inference always uses the raw image.  A prior mask is an
+                    # acceptance boundary, never an image transformation: this
+                    # preserves scene context for SegFormer and YOLO while
+                    # preventing results outside the configured region.
+                    segformer_input = frame
                     segformer_visualization_input = config.get("segformer_visualization_input", "segformer")
                     segformer_preview_base = labelme_preview if segformer_visualization_input == "labelme" and use_labelme else frame
-                    if preprocessor and config.get("segformer_enabled", True):
+                    segmentation_heatmap = None
+                    if preprocessor and segformer_enabled:
                         preprocessor.night_start = datetime.datetime.strptime(config.get("night_start", "18:00"), "%H:%M").time()
                         preprocessor.night_end = datetime.datetime.strptime(config.get("night_end", "06:00"), "%H:%M").time()
                         preprocessor.night_gamma = float(config.get("night_gamma", 0.72))
                         preprocessor.night_clahe_clip = float(config.get("night_clahe_clip", 2.0))
                         preprocessor.auto_dark_luma_threshold = config.get("auto_dark_luma_threshold", 45.0)
                         vehicle_mask = preprocessor.generate_mask(segformer_input, frame_name=f"{camera_id}_{current_dt.strftime('%Y%m%d_%H%M%S')}", sample_time=current_dt.time())
-                        # Keep the selected stage as the visible base and tint only
-                        # SegFormer vehicle pixels.  This deliberately avoids the
-                        # old inverted/background overlay: empty LabelMe parking
-                        # pixels remain visible for the occupancy comparison.
-                        segformer_masked = colored_mask_preview(segformer_preview_base, vehicle_mask, (0, 0, 255), config.get("segformer_mask_style", "normal"))
+                        segmentation_heatmap = preprocessor.activation_heatmap(frame)
                     else:
                         vehicle_mask = np.zeros(frame.shape[:2], dtype=np.uint8)
                         segformer_masked = frame.copy()
 
                     if use_labelme:
                         vehicle_mask = cv2.bitwise_and(vehicle_mask, annotated_parking_mask)
+                    # Build this preview only after applying the LabelMe boundary,
+                    # so the coloured SegFormer result cannot leak outside it.
+                    segformer_masked = colored_mask_preview(segformer_preview_base, vehicle_mask, (0, 0, 255), config.get("segformer_mask_style", "normal"), annotated_parking_mask if use_labelme else None) if segformer_enabled else frame.copy()
                     parking_pixels = int(cv2.countNonZero(annotated_parking_mask)) if use_labelme else 0
-                    occupied_pixels = int(cv2.countNonZero(vehicle_mask)) if use_labelme and config.get("segformer_enabled", True) else 0
+                    occupied_pixels = int(cv2.countNonZero(vehicle_mask)) if use_labelme and segformer_enabled else 0
                     occupancy = {"parking_pixels": parking_pixels, "occupied_pixels": occupied_pixels, "empty_pixels": max(0, parking_pixels - occupied_pixels), "rate": round(occupied_pixels / parking_pixels, 4) if parking_pixels else None}
                     if use_labelme:
                         occupancy["height_adjusted"] = ground_area_occupancy(
@@ -645,23 +687,30 @@ def process_video_stream(self, camera_id: int, url: str):
                     else:
                         occupancy["height_adjusted"] = None
 
-                    pre_average_frames = {"raw": frame, "labelme": labelme_preview, "segformer": segformer_masked}
-                    pre_average_masks = {"raw": np.full(frame.shape[:2], 255, dtype=np.uint8), "labelme": annotated_parking_mask if use_labelme else np.zeros(frame.shape[:2], dtype=np.uint8), "segformer": vehicle_mask}
+                    pre_average_frames = {"raw": frame}
+                    pre_average_masks = {"raw": np.full(frame.shape[:2], 255, dtype=np.uint8)}
+                    if use_labelme:
+                        pre_average_frames["labelme"], pre_average_masks["labelme"] = labelme_preview, annotated_parking_mask
+                    if segformer_enabled:
+                        pre_average_frames["segformer"], pre_average_masks["segformer"] = segformer_masked, vehicle_mask
                     average_input = config.get("temporal_average_input", "segformer")
                     average_visualization_input = config.get("temporal_average_visualization_input", "averaged")
-                    average_mask = pre_average_masks.get(average_input, vehicle_mask)
-                    binary_mask = temporal_averager.update(average_mask, average_frames, presence_ratio)
+                    average_mask = pre_average_masks.get(average_input, pre_average_masks["raw"])
+                    binary_mask = temporal_averager.update(average_mask, average_frames, presence_ratio) if temporal_average_enabled else np.zeros(frame.shape[:2], dtype=np.uint8)
                     # "averaged" is this stage's output, so use raw as its
                     # non-circular base while drawing the average mask itself.
                     average_preview_base = pre_average_frames.get(average_visualization_input, frame) if average_visualization_input != "averaged" else frame
-                    averaged_preview = colored_mask_preview(average_preview_base, binary_mask, (60, 210, 80), config.get("temporal_average_mask_style", "normal"))
-                    stage_frames = {**pre_average_frames, "averaged": averaged_preview}
-                    stage_masks = {**pre_average_masks, "averaged": binary_mask}
-                    if not config.get("temporal_average_enabled", True):
-                        stage_frames["averaged"], stage_masks["averaged"] = segformer_masked, vehicle_mask
-                    if detection_input not in {"raw", "segformer", "averaged"}:
-                        detection_input = "averaged"
-                    detector_mask = stage_masks.get(detection_input, np.full(frame.shape[:2], 255, dtype=np.uint8))
+                    averaged_preview = colored_mask_preview(
+                        average_preview_base, binary_mask, (60, 210, 80),
+                        config.get("temporal_average_mask_style", "normal"),
+                        annotated_parking_mask if use_labelme else None,
+                    )
+                    stage_frames, stage_masks = dict(pre_average_frames), dict(pre_average_masks)
+                    if temporal_average_enabled:
+                        stage_frames["averaged"], stage_masks["averaged"] = averaged_preview, binary_mask
+                    if detection_input not in stage_masks:
+                        detection_input = "raw"
+                    detector_mask = stage_masks[detection_input]
                     detector_frame = frame
 
                     detections = (
@@ -676,7 +725,7 @@ def process_video_stream(self, camera_id: int, url: str):
                     all_boxes = detections.get("boxes", [])
 
                     frame_metrics = visit_tracker.update(
-                        all_boxes, current_dt.timestamp(), vehicle_mask=vehicle_mask,
+                        all_boxes, current_dt.timestamp(), vehicle_mask=vehicle_mask, raw_frame=frame,
                         enabled=bool(config.get("tracking_enabled", True)),
                         overlap_threshold=float(config.get("tracking_overlap_threshold", 0.95)),
                         max_gap_seconds=float(config.get("tracking_max_gap_seconds", 75.0)),
@@ -694,23 +743,30 @@ def process_video_stream(self, camera_id: int, url: str):
                     frame_uid = f"cam_{camera_id}_{timestamp_str}"
 
                     raw_path = os.path.join(camera_raw_dir, f"{frame_uid}_raw.jpg")
+                    heatmap_path = os.path.join(camera_masked_dir, f"{frame_uid}_segmentation_heatmap.jpg")
                     visualization_json_path = os.path.join(camera_vis_dir, f"{frame_uid}_visualization.json")
                     mapping_path = os.path.join(
                         camera_mapping_dir, f"{camera.id}_mapping.json"
                     )
 
                     cv2.imwrite(raw_path, frame)
+                    if segmentation_heatmap is not None:
+                        cv2.imwrite(heatmap_path, segmentation_heatmap)
+                    visualization_stages = {
+                        "detections": {"color": "#39ff88", "polygons": detection_polygons([item for item in all_boxes if item.get("tracking_source") != "box_recheck"])},
+                        "tracking": {"color": "#60a5fa", "polygons": detection_polygons([item for item in all_boxes if item.get("visit_id")])},
+                    }
+                    if use_labelme:
+                        visualization_stages["labelme"] = {"color": "#ffb400", "style": config.get("labelme_mask_style", "normal"), "polygons": mask_polygons(annotated_parking_mask)}
+                    if segformer_enabled:
+                        visualization_stages["segformer"] = {"color": "#ff3b30", "style": config.get("segformer_mask_style", "normal"), "polygons": mask_polygons(vehicle_mask)}
+                    if temporal_average_enabled:
+                        visualization_stages["averaged"] = {"color": "#3cd270", "style": config.get("temporal_average_mask_style", "normal"), "polygons": mask_polygons(binary_mask)}
                     visualization_payload = {
                         "frame_id": frame_uid,
                         "timestamp": current_dt.isoformat(),
                         "source": {"raw_frame": os.path.relpath(raw_path, DATA_ROOT)},
-                        "stages": {
-                            "labelme": {"color": "#ffb400", "polygons": mask_polygons(annotated_parking_mask if use_labelme else None)},
-                            "segformer": {"color": "#ff3b30", "polygons": mask_polygons(vehicle_mask)},
-                            "averaged": {"color": "#3cd270", "polygons": mask_polygons(binary_mask)},
-                            "detections": {"color": "#39ff88", "polygons": detection_polygons([item for item in all_boxes if item.get("tracking_source") != "box_recheck"])},
-                            "tracking": {"color": "#60a5fa", "polygons": detection_polygons([item for item in all_boxes if item.get("visit_id")])},
-                        },
+                        "stages": visualization_stages,
                     }
                     with open(visualization_json_path, "w") as visualization_file:
                         json.dump(visualization_payload, visualization_file, indent=2)
@@ -736,6 +792,7 @@ def process_video_stream(self, camera_id: int, url: str):
                         "model_errors": model_errors,
                         "file_paths": {
                             "raw": os.path.relpath(raw_path, DATA_ROOT),
+                            "segmentation_heatmap": os.path.relpath(heatmap_path, DATA_ROOT) if segmentation_heatmap is not None else None,
                             "visualization": os.path.relpath(visualization_json_path, DATA_ROOT),
                         },
                         "detections": all_boxes,

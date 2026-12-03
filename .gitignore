@@ -11,14 +11,53 @@ node_modules/
 dist/
 *.tsbuildinfo
 
-# Heavy Media & Model Weights (Keep directories clean)
-data/*.mp4
-data/raw/*
-data/masked/*
-data/results/*
-models/SegFormer/*/*.bin
-models/SegFormer/*/*.safetensors
+# Generated media, datasets, and training outputs
+# (Repository documentation images can be force-added with: git add -f path/to/image)
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.mp4
+*.avi
+*.mov
+*.mkv
+data/raw/
+data/masked/
+data/results/
+data/visualisation/
+data/training_jobs/
+data/datasets/**/images/
+data/datasets/**/labels/*.cache
+
+# Logs, caches, and experiment tracking
+*.log
+*.log.*
+*.cache
+*.out
+*.pid
+events.out.tfevents.*
+tensorboard/
+wandb/
+mlruns/
+
+# Model weights and training checkpoints
 *.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+*.safetensors
+*.h5
+*.hdf5
+*.tflite
+*.pb
+models/**/runs/
+models/**/weights/
+models/**/checkpoints/
 
 # OS / IDE
 .DS_Store
@@ -27,4 +66,4 @@ models/SegFormer/*/*.safetensors
 *.zip
 data.zip
 
-*.pth
+

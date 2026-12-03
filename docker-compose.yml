@@ -116,8 +116,8 @@ services:
       - "5173:5173"
     environment:
       - VITE_BACKEND_URL=http://localhost:8000
-    depends_on:
-      - backend
+    #depends_on:
+    #  - backend
 
   labelme_workspace:
     build:

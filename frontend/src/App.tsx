@@ -2,17 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Camera, Check, Eye, LogOut, Pause, Play, Plus, ShieldCheck, Square, Users } from 'lucide-react'
 
 const API = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000'
-type CameraItem = { id:number; name:string; url:string; status:string; hours_recorded:number }
+type CameraItem = { id:number; camera_uid:string; name:string; url:string; city?:string; country?:string; postal_code?:string; status:string; hours_recorded:number }
 type Detection = { visit_id?:string; track_id?:number|null; box:number[]; confidence:number; class:string }
 type HeightAdjustedOccupancy = { occupied_ground_area_m2:number; parking_ground_area_m2:number; rate:number|null; calibration_points:number }
 type Occupancy = { parking_pixels:number; occupied_pixels:number; empty_pixels:number; rate:number|null; height_adjusted?:HeightAdjustedOccupancy|null }
-type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; averaged?:string; results?:string; visualization?:string; occupancy?:Occupancy; detections?:Detection[] }
+type Frame = { id:string; timestamp:string; vehicle_count:number; filtered_count:number; raw?:string; labelme?:string; masked?:string; segmentation_heatmap?:string; averaged?:string; results?:string; visualization?:string; occupancy?:Occupancy; detections?:Detection[] }
 type Summary = { frame_count:number; detections:number; avg_confidence:number; tracked_vehicles:number }
 type PipelineState = { occupancy?:Occupancy; average_mask?:{enabled:boolean;input:string;pixels:number;frame_ratio:number;window_frames:number;presence_ratio:number}; detection?:{input:string;vehicle_count:number;persistent_vehicle_count:number;average_confidence:number} }
 type TimedPipelineState = PipelineState & { timestamp?:string }
 type PipelineSettings = { max_concurrent_cameras:number }
 type CameraPipelineSettings = { detection_threshold:number; labelme_mask_enabled:boolean; labelme_mask_style:'normal'|'inverted'; labelme_visualization_input:'raw'|'labelme'; segformer_enabled:boolean; segformer_input:'raw'|'labelme'; segformer_visualization_input:'raw'|'labelme'|'segformer'; segformer_mask_style:'normal'|'inverted'; temporal_average_enabled:boolean; temporal_average_input:'raw'|'labelme'|'segformer'; temporal_average_visualization_input:'raw'|'labelme'|'segformer'|'averaged'; temporal_average_mask_style:'normal'|'inverted'; temporal_average_frames:number; temporal_presence_ratio:number; detection_input:'raw'|'labelme'|'segformer'|'averaged'; visualization_input:'raw'|'labelme'|'segformer'|'averaged'|'results'; tracking_enabled:boolean; tracking_overlap_threshold:number; tracking_max_gap_seconds:number; tracking_box_presence_ratio:number; ground_plane_image_points:number[][]; ground_plane_world_points:number[][]; night_start:string; night_end:string; night_gamma:number; night_clahe_clip:number; auto_dark_luma_threshold:number|null }
-type Visit = { visit_id:string; class:string; frames_present:number; frames_captured:number; coverage_ratio:number; observed_stay_seconds:number }
+type Visit = { visit_id:string; class:string; frames_present:number; frames_captured:number; coverage_ratio:number; observed_stay_seconds:number; start_time?:string; end_time?:string }
+
+function drawStageOverlay(ctx:CanvasRenderingContext2D,width:number,height:number,stage:any,name:string,showLabels=false) {
+  const polygons=stage.polygons||[], path=(item:any)=>{const points=item.points||[];if(points.length<3)return false;ctx.moveTo(points[0][0],points[0][1]);points.slice(1).forEach((point:number[])=>ctx.lineTo(point[0],point[1]));ctx.closePath();return true}
+  ctx.strokeStyle=stage.color;ctx.lineWidth=name==='tracking'?3:2
+  if(stage.style==='inverted') { ctx.save();ctx.beginPath();ctx.rect(0,0,width,height);polygons.forEach((item:any)=>path(item));ctx.clip('evenodd');ctx.fillStyle=`${stage.color}55`;ctx.fillRect(0,0,width,height);ctx.restore() }
+  polygons.forEach((item:any)=>{ctx.beginPath();if(!path(item))return;if(stage.style!=='inverted'){ctx.fillStyle=`${stage.color}33`;ctx.fill()}ctx.stroke();if(showLabels||name==='detections'||name==='tracking'){ctx.fillStyle=stage.color;ctx.font='12px sans-serif';ctx.fillText(showLabels?name:item.visit_id||item.class||name,item.points[0][0]+3,Math.max(12,item.points[0][1]-4))}})
+}
 
 async function request(path:string, method='GET', body?:unknown) {
   const token = localStorage.getItem('mobility_token')
@@ -73,7 +80,7 @@ function OccupancyRates({occupancy}:{occupancy?:Occupancy}) {
 }
 function StageOverlay({frame,api,stages}:{frame:Frame;api:string;stages:string[]}) {
   const canvas=useRef<HTMLCanvasElement>(null)
-  useEffect(()=>{if(!canvas.current||!frame.raw||!frame.visualization)return;let cancelled=false;Promise.all([fetch(`${api}${frame.visualization}`).then(r=>r.json()),new Promise<HTMLImageElement>((resolve,reject)=>{const image=new Image();image.onload=()=>resolve(image);image.onerror=reject;image.src=`${api}${frame.raw}`})]).then(([data,image])=>{if(cancelled||!canvas.current)return;const ctx=canvas.current.getContext('2d')!;canvas.current.width=image.naturalWidth;canvas.current.height=image.naturalHeight;ctx.drawImage(image,0,0);stages.forEach(name=>{const stage=data.stages?.[name];if(!stage)return;ctx.strokeStyle=stage.color;ctx.fillStyle=`${stage.color}33`;ctx.lineWidth=name==='tracking'?3:2;(stage.polygons||[]).forEach((item:any)=>{const points=item.points||[];if(points.length<3)return;ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);points.slice(1).forEach((point:number[])=>ctx.lineTo(point[0],point[1]));ctx.closePath();ctx.fill();ctx.stroke();if(name==='detections'||name==='tracking'){ctx.fillStyle=stage.color;ctx.font='12px sans-serif';ctx.fillText(item.visit_id||item.class||name,points[0][0]+3,Math.max(12,points[0][1]-4));ctx.fillStyle=`${stage.color}33`}})})}).catch(()=>{});return()=>{cancelled=true}},[frame,api,stages.join(',')])
+  useEffect(()=>{if(!canvas.current||!frame.raw||!frame.visualization)return;let cancelled=false;Promise.all([fetch(`${api}${frame.visualization}`).then(r=>r.json()),new Promise<HTMLImageElement>((resolve,reject)=>{const image=new Image();image.onload=()=>resolve(image);image.onerror=reject;image.src=`${api}${frame.raw}`})]).then(([data,image])=>{if(cancelled||!canvas.current)return;const ctx=canvas.current.getContext('2d')!;canvas.current.width=image.naturalWidth;canvas.current.height=image.naturalHeight;ctx.drawImage(image,0,0);stages.forEach(name=>{const stage=data.stages?.[name];if(stage)drawStageOverlay(ctx,canvas.current!.width,canvas.current!.height,stage,name)})}).catch(()=>{});return()=>{cancelled=true}},[frame,api,stages.join(',')])
   return <canvas ref={canvas} className="aspect-video w-full rounded bg-ink object-contain"/>
 }
 function InspectionPanel({frames,visits,api}:{frames:Frame[];visits:Visit[];api:string}) {
@@ -184,10 +191,14 @@ function InspectionWorkflow({frames,api}:{frames:Frame[];api:string}) {
 }
 
 function InspectionCharts({visits}:{visits:Visit[]}) {
-  const totalStay=visits.reduce((sum,visit)=>sum+visit.observed_stay_seconds,0)
-  const averageStay=visits.length?totalStay/visits.length:0
-  const averageCoverage=visits.length?visits.reduce((sum,visit)=>sum+visit.coverage_ratio,0)/visits.length:0
-  const maxStay=Math.max(1,...visits.map(visit=>visit.observed_stay_seconds))
+  const maxMinutes=Math.max(1,Math.ceil(Math.max(60,...visits.map(visit=>visit.observed_stay_seconds))/60)), [minMinutes,setMinMinutes]=useState(0), [maxSelected,setMaxSelected]=useState(maxMinutes), [from,setFrom]=useState(''), [to,setTo]=useState('')
+  useEffect(()=>setMaxSelected(current=>Math.max(current,maxMinutes)),[maxMinutes])
+  const shown=visits.filter(visit=>{const minutes=visit.observed_stay_seconds/60,start=visit.start_time?new Date(visit.start_time).getTime():NaN,end=visit.end_time?new Date(visit.end_time).getTime():NaN,fromTime=from?new Date(from).getTime():-Infinity,toTime=to?new Date(to).getTime():Infinity;return minutes>=minMinutes&&minutes<=maxSelected&&(!Number.isFinite(start)||!Number.isFinite(end)||(end>=fromTime&&start<=toTime))})
+  const totalStay=shown.reduce((sum,visit)=>sum+visit.observed_stay_seconds,0)
+  const averageStay=shown.length?totalStay/shown.length:0
+  const averageCoverage=shown.length?shown.reduce((sum,visit)=>sum+visit.coverage_ratio,0)/shown.length:0
+  const maxStay=Math.max(1,...shown.map(visit=>visit.observed_stay_seconds))
+  const formatTime=(value?:string)=>value?new Date(value).toLocaleString():'Not recorded'
   return <aside className="rounded-xl border border-line bg-panel p-4">
 <h2 className="font-semibold">Playback analytics</h2>
 <p className="mb-4 text-sm text-slate-400">Metrics from recorded vehicle visits.</p>
@@ -202,7 +213,7 @@ function InspectionCharts({visits}:{visits:Visit[]}) {
 </div>
 <div className="rounded-lg bg-ink p-3">
 <p className="text-xs text-slate-400">Tracked visits</p>
-<strong>{visits.length}</strong>
+<strong>{shown.length}</strong>
 </div>
 <div className="rounded-lg bg-ink p-3">
 <p className="text-xs text-slate-400">Avg coverage</p>
@@ -210,15 +221,17 @@ function InspectionCharts({visits}:{visits:Visit[]}) {
 </div>
 </div>
 <h3 className="mb-3 mt-5 text-sm font-medium">Stay duration per vehicle visit</h3>
-<div className="max-h-[52vh] space-y-3 overflow-y-auto">{visits.length?visits.map(visit=>
+<div className="mb-4 rounded-lg bg-ink p-3 text-xs"><div className="flex justify-between"><span>Duration filter</span><span>{minMinutes}–{maxSelected} min</span></div><input className="mt-2 w-full accent-[#44d7b6]" type="range" min="0" max={maxMinutes} value={Math.min(minMinutes,maxMinutes)} onChange={e=>setMinMinutes(Math.min(Number(e.target.value),maxSelected))}/><input className="w-full accent-[#44d7b6]" type="range" min="0" max={maxMinutes} value={Math.min(maxSelected,maxMinutes)} onChange={e=>setMaxSelected(Math.max(Number(e.target.value),minMinutes))}/><label className="mt-2 block">Visit overlaps from<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="mt-2 block">Visit overlaps until<input type="datetime-local" value={to} onChange={e=>setTo(e.target.value)} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div>
+<div className="max-h-[52vh] space-y-3 overflow-y-auto">{shown.length?shown.map(visit=>
 <div key={visit.visit_id}>
 <div className="mb-1 flex justify-between gap-2 text-xs">
 <span className="truncate text-slate-300">{visit.visit_id}</span>
-<span>{visit.observed_stay_seconds.toFixed(1)} s</span>
+<span>{(visit.observed_stay_seconds/60).toFixed(1)} min</span>
 </div>
 <div className="h-2 overflow-hidden rounded bg-ink">
 <div className="h-full rounded bg-accent" style={{width:`${(visit.observed_stay_seconds/maxStay)*100}%`}}/>
 </div>
+<p className="mt-1 text-xs text-slate-500">Start: {formatTime(visit.start_time)}<br/>End: {formatTime(visit.end_time)}</p>
 <p className="mt-1 text-xs text-slate-500">{visit.frames_present}/{visit.frames_captured} frames · {(visit.coverage_ratio*100).toFixed(1)}%</p>
 </div>):<p className="text-sm text-slate-400">No persistent vehicle visits yet.</p>}</div>
 </aside>
@@ -365,7 +378,7 @@ function CameraPipelinePanel({cameraId,cameraName}:{cameraId?:number;cameraName?
   return <form onSubmit={save} className="space-y-4 rounded-xl border border-line bg-panel p-5">
 <div>
 <h2 className="text-xl font-semibold">{cameraName ?? `Camera ${cameraId}`} pipeline</h2>
-<p className="text-sm text-slate-400">Each stage receives a selected prior result. Changes apply to the next captured frame.</p>
+<p className="text-sm text-slate-400">Models always receive the raw frame for full context. Masks constrain accepted results and control the stage preview. Changes apply to the next captured frame.</p>
 </div>{error&&<p className="text-sm text-rose-300">{error}</p>}<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
 <section className="rounded-lg border border-line bg-ink p-3">
 <h3 className="font-medium">1. LabelMe mask</h3>
@@ -376,7 +389,7 @@ function CameraPipelinePanel({cameraId,cameraName}:{cameraId?:number;cameraName?
 <section className="rounded-lg border border-line bg-ink p-3">
 <h3 className="font-medium">2. SegFormer</h3>
 <label className="mt-2 flex items-center gap-2 text-sm">
-<input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label>{select('Input source',config.segformer_input,value=>setConfig({...config,segformer_input:value}),['raw','labelme'])}{select('Output style',config.segformer_mask_style,value=>setConfig({...config,segformer_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}{select('Visualization output',config.segformer_visualization_input,value=>setConfig({...config,segformer_visualization_input:value as 'raw'|'labelme'|'segformer'}),['raw','labelme','segformer'])}<div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs">Night starts<input type="time" value={config.night_start} onChange={e=>setConfig({...config,night_start:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="text-xs">Night ends<input type="time" value={config.night_end} onChange={e=>setConfig({...config,night_end:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div><p className="mt-2 text-xs text-slate-400">Night enhancement uses the configured range and dark-frame luma fallback.</p></section>
+<input type="checkbox" checked={config.segformer_enabled} onChange={e=>setConfig({...config,segformer_enabled:e.target.checked})}/>Enable segmentation</label><p className="mt-2 text-xs text-slate-400">Inference source: raw camera frame. When LabelMe is enabled, its region restricts the segmentation result after inference.</p>{select('Output style',config.segformer_mask_style,value=>setConfig({...config,segformer_mask_style:value as 'normal'|'inverted'}),['normal','inverted'])}{select('Visualization output',config.segformer_visualization_input,value=>setConfig({...config,segformer_visualization_input:value as 'raw'|'labelme'|'segformer'}),['raw','labelme','segformer'])}<div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs">Night starts<input type="time" value={config.night_start} onChange={e=>setConfig({...config,night_start:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label><label className="text-xs">Night ends<input type="time" value={config.night_end} onChange={e=>setConfig({...config,night_end:e.target.value})} className="mt-1 block w-full rounded border border-line bg-panel p-1"/></label></div><p className="mt-2 text-xs text-slate-400">Night enhancement uses the configured range and dark-frame luma fallback.</p></section>
 <section className="rounded-lg border border-line bg-ink p-3">
 <h3 className="font-medium">3. Average frames</h3>
 <label className="mt-2 flex items-center gap-2 text-sm">
@@ -398,7 +411,7 @@ function CameraPipelinePanel({cameraId,cameraName}:{cameraId?:number;cameraName?
 <label className="mt-2 block text-sm">Same-visit overlap<input type="number" min=".05" max="1" step=".05" value={config.tracking_overlap_threshold} onChange={e=>setConfig({...config,tracking_overlap_threshold:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-panel p-2"/></label>
 <label className="mt-2 block text-sm">Box vehicle-pixel ratio<input type="number" min="0" max="1" step=".01" value={config.tracking_box_presence_ratio} onChange={e=>setConfig({...config,tracking_box_presence_ratio:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-panel p-2"/></label>
 <label className="mt-2 block text-sm">Maximum gap (seconds)<input type="number" min="1" max="600" value={config.tracking_max_gap_seconds} onChange={e=>setConfig({...config,tracking_max_gap_seconds:Number(e.target.value)})} className="mt-1 block w-full rounded-lg border border-line bg-panel p-2"/></label>
-<p className="mt-2 text-xs text-slate-400">At 95%, a new YOLO box is the same visit only when its IoU with the existing box is at least 0.95. Between detections, the SegFormer vehicle mask must still occupy the configured share of the old box.</p>
+<p className="mt-2 text-xs text-slate-400">At 95%, a new YOLO box is the same visit only when its IoU with the existing box is at least 0.95. Between detections, foreground pixels must occupy the configured share of the old box and match the saved vehicle’s colour and texture.</p>
 </section>
 </div>
 <details className="rounded-lg border border-line bg-ink p-3"><summary className="cursor-pointer font-medium">5. Ground-plane calibration (meters)</summary><p className="mt-2 text-xs text-slate-400">Enter matching points in the same order. Image points are pixels [x,y]; world points are ground coordinates [x,y] in meters. Use at least four points around the parking area.</p><div className="mt-3 grid gap-3 md:grid-cols-2"><label className="text-sm">Image points<textarea value={JSON.stringify(config.ground_plane_image_points)} onChange={e=>{try{setConfig({...config,ground_plane_image_points:JSON.parse(e.target.value)})}catch{}}} className="mt-1 block h-24 w-full rounded border border-line bg-panel p-2 font-mono text-xs" placeholder="[[120,300],[900,280],[1020,700],[80,720]]"/></label><label className="text-sm">World points (m)<textarea value={JSON.stringify(config.ground_plane_world_points)} onChange={e=>{try{setConfig({...config,ground_plane_world_points:JSON.parse(e.target.value)})}catch{}}} className="mt-1 block h-24 w-full rounded border border-line bg-panel p-2 font-mono text-xs" placeholder="[[0,0],[20,0],[20,12],[0,12]]"/></label></div></details>
@@ -461,7 +474,7 @@ function Visualizations({frames,api,cameraId}:{frames:Frame[];api:string;cameraI
   useEffect(()=>setIndex(Math.max(0,frames.length-1)),[frames.length])
   useEffect(()=>{setSelected('');if(!frame?.visualization){setData(undefined);return}fetch(`${api}${frame.visualization}`).then(response=>response.json()).then(setData).catch(()=>setData(undefined))},[frame,api])
   useEffect(()=>{if(!cameraId)return;request(`/cameras/${cameraId}/pipeline-config`).then(setCalibration).catch(()=>setCalibration(undefined))},[cameraId])
-  useEffect(()=>{if(!canvas.current||!frame?.raw||!data)return;const image=new Image();image.onload=()=>{const ctx=canvas.current!.getContext('2d')!;canvas.current!.width=image.naturalWidth;canvas.current!.height=image.naturalHeight;ctx.drawImage(image,0,0);Object.entries(data.stages||{}).forEach(([name,stage]:any)=>{ctx.strokeStyle=stage.color;ctx.lineWidth=2;(stage.polygons||[]).forEach((item:any)=>{const points=item.points||[];if(points.length<3)return;ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);points.slice(1).forEach((point:number[])=>ctx.lineTo(point[0],point[1]));ctx.closePath();ctx.stroke();ctx.fillStyle=stage.color;ctx.fillText(name,points[0][0]+3,Math.max(12,points[0][1]-4))})})};image.src=`${api}${frame.raw}`},[frame,data,api])
+  useEffect(()=>{if(!canvas.current||!frame?.raw||!data)return;const image=new Image();image.onload=()=>{const ctx=canvas.current!.getContext('2d')!;canvas.current!.width=image.naturalWidth;canvas.current!.height=image.naturalHeight;ctx.drawImage(image,0,0);Object.entries(data.stages||{}).forEach(([name,stage]:any)=>drawStageOverlay(ctx,canvas.current!.width,canvas.current!.height,stage,name,true))};image.src=`${api}${frame.raw}`},[frame,data,api])
   const click=(event:React.MouseEvent<HTMLCanvasElement>)=>{if(!canvas.current||!data)return;const bounds=canvas.current.getBoundingClientRect(),x=(event.clientX-bounds.left)*canvas.current.width/bounds.width,y=(event.clientY-bounds.top)*canvas.current.height/bounds.height;for(const [name,stage] of Object.entries(data.stages||{}) as any){for(const item of stage.polygons||[]){const points=item.points||[];let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const [xi,yi]=points[i],[xj,yj]=points[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside}if(inside){setSelected(`${name}: ${item.class||'mask region'} · ${points.length} points`);return}}}setSelected('No visualization polygon at this point.')}
   if(!frame)return <div className="rounded-xl border border-line p-10 text-center text-slate-400">No frames available.</div>
   const calibrated=calibration?.ground_plane_image_points?.length>=4&&calibration?.ground_plane_world_points?.length>=4
@@ -470,7 +483,7 @@ function Visualizations({frames,api,cameraId}:{frames:Frame[];api:string;cameraI
 
 function App() {
   const [authenticated,setAuthenticated]=useState(!!localStorage.getItem('mobility_token')), [cameras,setCameras]=useState<CameraItem[]>([]), [selected,setSelected]=useState<number|undefined>(), [frames,setFrames]=useState<Frame[]>([]), [summary,setSummary]=useState<Summary>(), [visits,setVisits]=useState<Visit[]>([]), [tab,setTab]=useState<'overview'|'vision'|'performance'|'inspection'|'labelme'|'training'|'visualizations'>('overview'), [chosen,setChosen]=useState<number[]>([]), [error,setError]=useState(''), [add,setAdd]=useState(false), [settings,setSettings]=useState<PipelineSettings>({max_concurrent_cameras:4}), [settingsSaved,setSettingsSaved]=useState(false)
-  const [pipelineState,setPipelineState]=useState<PipelineState>()
+  const [pipelineState,setPipelineState]=useState<PipelineState>(), [activePipelineConfig,setActivePipelineConfig]=useState<CameraPipelineSettings>(), [heatmap,setHeatmap]=useState<string>()
   const [pipelineStates,setPipelineStates]=useState<TimedPipelineState[]>([]), [scrapeInterval,setScrapeInterval]=useState(60)
   const active = cameras.filter(c=>c.status==='active').length
   const selectedCamera=cameras.find(c=>c.id===selected); const latest=frames.at(-1)
@@ -487,6 +500,7 @@ function App() {
     const timer = window.setInterval(refreshAnalytics, 10_000)
     return () => window.clearInterval(timer)
   },[selected])
+  useEffect(()=>{if(selected)request(`/cameras/${selected}/pipeline-config`).then(setActivePipelineConfig).catch(()=>setActivePipelineConfig(undefined))},[selected,latest?.id])
   useEffect(()=>{
     const openFrame=(event:MouseEvent)=>{
       const image=event.target instanceof HTMLImageElement ? event.target : null
@@ -497,7 +511,7 @@ function App() {
     return ()=>document.removeEventListener('click',openFrame)
   },[])
   const command=async(action:string, ids:number[])=>{try{ if(ids.length>1) await request(`/pipeline/fleet/${action}`,'POST',{camera_ids:ids}); else await request(`/pipeline/${action}`,'POST',{camera_id:ids[0]}); await load()}catch(e){setError(e instanceof Error?e.message:'Command failed')}}
-  const addCamera=async(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault(); const data=new FormData(event.currentTarget); try{await request('/cameras/','POST',{name:data.get('name'),url:data.get('url')});setAdd(false);load()}catch(e){setError(e instanceof Error?e.message:'Could not create camera')}}
+  const addCamera=async(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault(); const data=new FormData(event.currentTarget); try{await request('/cameras/','POST',{name:data.get('name'),url:data.get('url'),city:data.get('city'),country:data.get('country'),postal_code:data.get('postal_code')});setAdd(false);load()}catch(e){setError(e instanceof Error?e.message:'Could not create camera')}}
   const saveSettings=async(event:React.FormEvent)=>{event.preventDefault();try{await request('/config','PUT',settings);setSettingsSaved(true);window.setTimeout(()=>setSettingsSaved(false),2500)}catch(e){setError(e instanceof Error?e.message:'Could not save settings')}}
   if(!authenticated) return <Auth onAuthenticated={()=>setAuthenticated(true)}/>
   return <div className="min-h-screen">
@@ -564,6 +578,7 @@ function App() {
 <input type="checkbox" checked={chosen.length===cameras.length&&!!cameras.length} onChange={e=>setChosen(e.target.checked?cameras.map(c=>c.id):[])}/>
 </th>
 <th>Name</th>
+<th>Location</th>
 <th>Status</th>
 <th>Runtime</th>
 <th>
@@ -578,7 +593,9 @@ function App() {
 <td>
 <button onClick={()=>{setSelected(camera.id);setTab('vision')}} className="font-medium hover:text-accent">{camera.name}</button>
 <p className="max-w-64 truncate text-xs text-slate-500">{camera.url}</p>
+<p className="text-xs text-slate-600">ID: {camera.camera_uid}</p>
 </td>
+<td className="text-slate-300"><div>{camera.city || '—'}, {camera.country || '—'}</div><p className="text-xs text-slate-500">{camera.postal_code || '—'}</p></td>
 <td>
 <span className={`rounded-full px-2 py-1 text-xs ${camera.status==='active'?'bg-emerald-500/15 text-emerald-300':'bg-slate-700 text-slate-300'}`}>{camera.status}</span>
 </td>
@@ -601,8 +618,9 @@ function App() {
 <option key={c.id} value={c.id}>{c.name}</option>)}</select>
 </div>{latest?<>
 <CameraPipelinePanel cameraId={selected} cameraName={selectedCamera?.name}/>
-<div className="mt-5 grid gap-4 lg:grid-cols-3 xl:grid-cols-6">{([['Raw frame',[]],['LabelMe mask',['labelme']],['SegFormer mask',['segformer']],['Final averaged mask',['averaged']],['Detection',['detections']],['Tracking',['tracking']]] as [string,string[]][]).map(([label,stages])=>
-<article key={label} className="overflow-hidden rounded-xl border border-line bg-panel"><div className="p-4 font-medium">{label}</div><StageOverlay frame={latest} api={API} stages={stages}/></article>)}</div>
+<div className="mt-5 grid gap-4 lg:grid-cols-3 xl:grid-cols-6">{([['Raw frame',[]],['LabelMe mask',['labelme']],['SegFormer mask',['segformer']],['Final averaged mask',['averaged']],['Detection',['detections']],['Tracking',['tracking']]] as [string,string[]][]).filter(([,stages])=>stages[0]!=='labelme'||activePipelineConfig?.labelme_mask_enabled!==false).filter(([,stages])=>stages[0]!=='segformer'||activePipelineConfig?.segformer_enabled!==false).filter(([,stages])=>stages[0]!=='averaged'||activePipelineConfig?.temporal_average_enabled!==false).map(([label,stages])=>
+<article key={label} onClick={()=>label==='SegFormer mask'&&latest.segmentation_heatmap&&setHeatmap(latest.segmentation_heatmap)} className={`overflow-hidden rounded-xl border border-line bg-panel ${label==='SegFormer mask'&&latest.segmentation_heatmap?'cursor-pointer hover:border-accent':''}`}><div className="p-4 font-medium">{label}{label==='SegFormer mask'&&latest.segmentation_heatmap&&<span className="ml-2 text-xs font-normal text-accent">Open model heatmap</span>}</div><StageOverlay frame={latest} api={API} stages={stages}/></article>)}</div>
+{heatmap&&<div onClick={()=>setHeatmap(undefined)} className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-6"><section onClick={event=>event.stopPropagation()} className="w-full max-w-5xl rounded-xl border border-line bg-panel p-5"><div className="mb-3 flex items-center justify-between"><div><h2 className="text-xl font-semibold">Segmentation convolution heatmap</h2><p className="text-sm text-slate-400">Final Mask2Former convolution activation, overlaid on the raw frame.</p></div><button onClick={()=>setHeatmap(undefined)} className="rounded border border-line px-3 py-1">Close</button></div><img src={`${API}${heatmap}`} className="max-h-[75vh] w-full object-contain"/></section></div>}
 <p className="mt-4 text-sm text-slate-400">Latest frame: {new Date(latest.timestamp).toLocaleString()} · {latest.vehicle_count} detections</p>
 <div className="mt-3"><OccupancyRates occupancy={latest.occupancy}/></div>
 </>:<>
@@ -637,6 +655,11 @@ function App() {
 <h2 className="mb-4 text-xl font-semibold">Register camera</h2>
 <input name="name" required placeholder="Camera or lot name" className="mb-3 w-full rounded-lg border border-line bg-ink p-3"/>
 <input name="url" required placeholder="Public webcam URL" className="mb-4 w-full rounded-lg border border-line bg-ink p-3"/>
+<div className="mb-4 grid gap-3 sm:grid-cols-2">
+<input name="city" required placeholder="City" className="w-full rounded-lg border border-line bg-ink p-3"/>
+<input name="country" required placeholder="Country" className="w-full rounded-lg border border-line bg-ink p-3"/>
+</div>
+<input name="postal_code" required placeholder="Postal code" className="mb-4 w-full rounded-lg border border-line bg-ink p-3"/>
 <div className="flex justify-end gap-2">
 <button type="button" onClick={()=>setAdd(false)} className="rounded-lg px-4 py-2">Cancel</button>
 <button className="rounded-lg bg-accent px-4 py-2 font-semibold text-ink">Deploy</button>

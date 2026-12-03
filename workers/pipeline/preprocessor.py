@@ -234,6 +234,28 @@ class MaskApplicator:
         cfg.MODEL.DEVICE = self.device_str
 
         self.predictor = DefaultPredictor(cfg)
+        self._activation = None
+        conv_layers = [module for module in self.predictor.model.modules() if isinstance(module, torch.nn.Conv2d)]
+        self._activation_hook = conv_layers[-1].register_forward_hook(self._capture_activation) if conv_layers else None
+
+    def _capture_activation(self, _module, _inputs, output):
+        """Keep the final convolution feature map for operator inspection."""
+        tensor = output[0] if isinstance(output, (list, tuple)) else output
+        if isinstance(tensor, torch.Tensor) and tensor.ndim == 4:
+            self._activation = tensor.detach().float().cpu()[0]
+
+    def activation_heatmap(self, frame: np.ndarray) -> np.ndarray | None:
+        """Render a Grad-CAM-style aggregate of the final convolution activations."""
+        if self._activation is None or frame is None:
+            return None
+        activation = self._activation.abs().mean(dim=0).numpy()
+        activation = cv2.resize(activation, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_CUBIC)
+        activation -= activation.min()
+        maximum = activation.max()
+        if maximum <= 1e-8:
+            return None
+        heat = cv2.applyColorMap(np.uint8(255 * activation / maximum), cv2.COLORMAP_JET)
+        return cv2.addWeighted(frame, 0.45, heat, 0.55, 0)
 
     def _should_use_night_enhancement(
         self,
@@ -277,6 +299,7 @@ class MaskApplicator:
             f"Frame: {frame_name or 'in-memory'}"
         )
 
+        self._activation = None
         outputs = self.predictor(model_input)
 
         if "sem_seg" in outputs:
